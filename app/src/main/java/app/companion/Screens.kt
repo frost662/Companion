@@ -1,5 +1,7 @@
 package app.companion
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,19 +46,27 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun CompanionApp(chat: ChatViewModel) {
     var showProfile by rememberSaveable { mutableStateOf(false) }
+    val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) chat.loadModel(uri)
+    }
     if (showProfile) {
         ProfileScreen(chat, onBack = { showProfile = false })
     } else {
-        ChatScreen(chat, onOpenProfile = { showProfile = true })
+        ChatScreen(
+            chat = chat,
+            onOpenProfile = { showProfile = true },
+            onPickModel = { pickModel.launch(arrayOf("*/*")) },
+        )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(chat: ChatViewModel, onOpenProfile: () -> Unit) {
+fun ChatScreen(chat: ChatViewModel, onOpenProfile: () -> Unit, onPickModel: () -> Unit) {
     val messages by chat.messages.collectAsStateWithLifecycle()
     val profile by chat.profile.collectAsStateWithLifecycle()
     val busy by chat.busy.collectAsStateWithLifecycle()
+    val modelStatus by chat.modelStatus.collectAsStateWithLifecycle()
     var input by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -66,29 +78,39 @@ fun ChatScreen(chat: ChatViewModel, onOpenProfile: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text(profile.name) },
-                actions = { TextButton(onClick = onOpenProfile) { Text("Profile") } },
+                actions = {
+                    TextButton(onClick = onPickModel, enabled = !busy) { Text("Model") }
+                    TextButton(onClick = onOpenProfile) { Text("Profile") }
+                },
             )
         },
         bottomBar = {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("Message ${profile.name}") },
-                    maxLines = 4,
+            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+                Text(
+                    text = modelStatus,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
-                IconButton(
-                    onClick = {
-                        chat.send(input)
-                        input = ""
-                    },
-                    enabled = input.isNotBlank() && !busy,
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Message ${profile.name}") },
+                        maxLines = 4,
+                    )
+                    IconButton(
+                        onClick = {
+                            chat.send(input)
+                            input = ""
+                        },
+                        enabled = input.isNotBlank() && !busy,
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                    }
                 }
             }
         },
