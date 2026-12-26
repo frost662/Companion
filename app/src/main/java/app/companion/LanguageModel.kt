@@ -50,6 +50,9 @@ class LlamaModel(private val handle: Long, override val name: String) : Language
             text.append(piece)
             emit(text.toString())
         }
+        if (text.isEmpty()) {
+            error("the model produced no text (${NativeLlm.nativeDebug(handle)})")
+        }
     }.flowOn(Dispatchers.IO)
 
     fun close() {

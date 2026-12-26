@@ -11,4 +11,5 @@ object NativeLlm {
     external fun nativeNext(handle: Long): String?
     external fun nativeFree(handle: Long)
     external fun nativeLastError(): String
+    external fun nativeDebug(handle: Long): String
 }

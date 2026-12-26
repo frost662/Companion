@@ -2,6 +2,8 @@
 // Generation is pull-based: Kotlin calls nativeNext() repeatedly, so no JNI callbacks are needed.
 #include <jni.h>
 #include <android/log.h>
+#include <cmath>
+#include <cstdio>
 #include <random>
 #include <string>
 #include <vector>
@@ -19,6 +21,10 @@ struct Engine {
     const llama_vocab *vocab = nullptr;
     int remaining = 0;
     bool active = false;
+    int generated = 0;
+    llama_token firstTok = -1;
+    int nanCount = 0;
+    int logitCount = 0;
     std::string held;  // bytes that do not form a complete UTF-8 character yet
 };
 
@@ -185,6 +191,18 @@ Java_app_companion_NativeLlm_nativeStart(JNIEnv *env, jobject, jlong handle, job
     std::random_device rd;
     llama_sampler_chain_add(e->sampler, llama_sampler_init_dist(rd()));
 
+    // Diagnostics: how many logits are valid after the prompt.
+    const float *logits = llama_get_logits_ith(e->ctx, -1);
+    e->logitCount = llama_vocab_n_tokens(e->vocab);
+    e->nanCount = 0;
+    if (logits) {
+        for (int i = 0; i < e->logitCount; ++i) {
+            if (std::isnan(logits[i])) e->nanCount++;
+        }
+    }
+    e->generated = 0;
+    e->firstTok = -1;
+
     e->remaining = maxTokens;
     e->held.clear();
     e->active = true;
@@ -203,12 +221,14 @@ Java_app_companion_NativeLlm_nativeNext(JNIEnv *env, jobject, jlong handle) {
             break;
         }
         const llama_token tok = llama_sampler_sample(e->sampler, e->ctx, -1);
+        if (e->generated == 0) e->firstTok = tok;
         if (llama_vocab_is_eog(e->vocab, tok)) {
             e->active = false;
             break;
         }
         llama_sampler_accept(e->sampler, tok);
         e->remaining--;
+        e->generated++;
 
         llama_token next = tok;
         llama_batch batch = llama_batch_get_one(&next, 1);
@@ -246,4 +266,15 @@ Java_app_companion_NativeLlm_nativeFree(JNIEnv *, jobject, jlong handle) {
 extern "C" JNIEXPORT jstring JNICALL
 Java_app_companion_NativeLlm_nativeLastError(JNIEnv *env, jobject) {
     return toJavaString(env, gLastError.empty() ? std::string("unknown error") : gLastError);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_app_companion_NativeLlm_nativeDebug(JNIEnv *env, jobject, jlong handle) {
+    Engine *e = reinterpret_cast<Engine *>(handle);
+    if (!e) return toJavaString(env, std::string("no engine"));
+    char buf[256];
+    const int eog = (e->firstTok >= 0) ? (llama_vocab_is_eog(e->vocab, e->firstTok) ? 1 : 0) : -1;
+    snprintf(buf, sizeof(buf), "generated=%d, first_token=%d, first_is_end=%d, nan_logits=%d of %d",
+             e->generated, static_cast<int>(e->firstTok), eog, e->nanCount, e->logitCount);
+    return toJavaString(env, std::string(buf));
 }
