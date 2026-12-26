@@ -28,3 +28,17 @@ This is a draft. Nothing here is built yet.
 - Which phone (RAM and chipset) should it run well on? This limits the model size.
 - Is Android Studio or a GitHub Actions build preferred for producing the APK?
 - Which of the later ideas matter most?
+
+## Status
+
+Core app skeleton (PR #2):
+- Chat screen with streaming replies from a placeholder model
+- Companion profile: name and a neutral, friendly default personality
+- Chat history stored in a local Room database
+- No INTERNET permission
+
+The placeholder will be replaced by an on-device llama.cpp model in the next step.
+
+## Build
+
+The APK is built by GitHub Actions (see `.github/workflows/android.yml`). Open the Actions tab, pick the latest run, and download `companion-debug-apk`.
