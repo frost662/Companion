@@ -2,6 +2,7 @@ package app.companion
 
 import android.app.Application
 import android.net.Uri
+import java.io.File
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -52,35 +53,60 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Loads a GGUF file picked by the user. The file is read in place, never copied. */
+    /** Copies the GGUF file picked by the user into app storage, then loads it. */
     fun loadModel(uri: Uri) {
         if (_busy.value) return
         viewModelScope.launch {
             _busy.value = true
-            _modelStatus.value = "Loading model..."
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf"
             try {
-                val path = withContext(Dispatchers.IO) {
-                    val pfd = getApplication<Application>().contentResolver.openFileDescriptor(uri, "r")
-                        ?: error("can't open the file")
-                    // Keep the descriptor open for the model's lifetime; llama.cpp reads it through /proc.
-                    "/proc/self/fd/${pfd.detachFd()}"
+                // Unload first: the old file is memory-mapped and must not be overwritten underneath it.
+                (model as? LlamaModel)?.close()
+                model = PlaceholderModel()
+
+                val file = withContext(Dispatchers.IO) {
+                    copyModel(uri) { copied -> _modelStatus.value = "Copying $name: $copied" }
                 }
+
+                _modelStatus.value = "Loading $name..."
                 val threads = minOf(LlamaModel.THREADS, Runtime.getRuntime().availableProcessors())
                 val handle = withContext(Dispatchers.IO) {
-                    NativeLlm.nativeLoad(path, threads, LlamaModel.CONTEXT_TOKENS)
+                    NativeLlm.nativeLoad(file.absolutePath, threads, LlamaModel.CONTEXT_TOKENS)
                 }
-                check(handle != 0L) { "this file isn't a model llama.cpp can load" }
+                if (handle == 0L) error(NativeLlm.nativeLastError())
 
-                (model as? LlamaModel)?.close()
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "model"
                 model = LlamaModel(handle, name)
                 _modelStatus.value = "Model: $name"
             } catch (e: Exception) {
-                _modelStatus.value = "Couldn't load model: ${e.message}"
+                _modelStatus.value = "Couldn't load $name: ${e.message}"
             } finally {
                 _busy.value = false
             }
         }
+    }
+
+    private fun copyModel(uri: Uri, onProgress: (String) -> Unit): File {
+        val app = getApplication<Application>()
+        val target = File(app.filesDir, "model.gguf")
+        val input = app.contentResolver.openInputStream(uri) ?: error("can't open the file")
+        input.use { src ->
+            target.outputStream().use { dst ->
+                val buffer = ByteArray(1 shl 20)
+                var total = 0L
+                var lastReport = 0L
+                while (true) {
+                    val read = src.read(buffer)
+                    if (read < 0) break
+                    dst.write(buffer, 0, read)
+                    total += read
+                    if (total - lastReport >= (64L shl 20)) {
+                        lastReport = total
+                        onProgress("${total shr 20} MB")
+                    }
+                }
+            }
+        }
+        return target
     }
 
     fun saveProfile(profile: CompanionProfile) {

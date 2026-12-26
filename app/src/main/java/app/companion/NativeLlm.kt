@@ -10,4 +10,5 @@ object NativeLlm {
     external fun nativeStart(handle: Long, roles: Array<String>, contents: Array<String>, maxTokens: Int): Boolean
     external fun nativeNext(handle: Long): String?
     external fun nativeFree(handle: Long)
+    external fun nativeLastError(): String
 }

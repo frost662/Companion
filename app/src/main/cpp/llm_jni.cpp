@@ -24,8 +24,19 @@ struct Engine {
 
 bool backendReady = false;
 
+// Last error message from llama.cpp, shown in the app so load failures are not a mystery.
+std::string gLastError;
+
+void logCallback(enum ggml_log_level level, const char *text, void *) {
+    if (level == GGML_LOG_LEVEL_ERROR) {
+        gLastError += text;
+    }
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "%s", text);
+}
+
 void ensureBackend() {
     if (!backendReady) {
+        llama_log_set(logCallback, nullptr);
         llama_backend_init();
         backendReady = true;
     }
@@ -81,6 +92,7 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_app_companion_NativeLlm_nativeLoad(JNIEnv *env, jobject, jstring jpath, jint threads,
                                         jint nCtx) {
     ensureBackend();
+    gLastError.clear();
     const std::string path = fromJavaString(env, jpath);
 
     llama_model *model = llama_model_load_from_file(path.c_str(), llama_model_default_params());
@@ -229,4 +241,9 @@ Java_app_companion_NativeLlm_nativeNext(JNIEnv *env, jobject, jlong handle) {
 extern "C" JNIEXPORT void JNICALL
 Java_app_companion_NativeLlm_nativeFree(JNIEnv *, jobject, jlong handle) {
     freeEngine(reinterpret_cast<Engine *>(handle));
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_app_companion_NativeLlm_nativeLastError(JNIEnv *env, jobject) {
+    return toJavaString(env, gLastError.empty() ? std::string("unknown error") : gLastError);
 }
