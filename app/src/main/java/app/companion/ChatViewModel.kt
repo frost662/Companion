@@ -43,12 +43,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val turns = PromptBuilder.build(_profile.value, history, message)
                 dao.insert(ChatMessage(role = ROLE_USER, text = message))
                 replyId = dao.insert(ChatMessage(role = ROLE_COMPANION, text = ""))
-                model.reply(turns).collect { partial -> dao.updateText(replyId, partial) }
+                val started = System.currentTimeMillis()
+                var firstSeen = false
+                _modelStatus.value = "Thinking..."
+                model.reply(turns).collect { partial ->
+                    if (!firstSeen) {
+                        firstSeen = true
+                        val seconds = (System.currentTimeMillis() - started) / 1000.0
+                        _modelStatus.value = "First words after %.1fs".format(seconds)
+                    }
+                    dao.updateText(replyId, partial)
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (replyId != 0L) dao.updateText(replyId, "Sorry, I couldn't reply: ${e.message}")
             } finally {
                 _busy.value = false
+                (model as? LlamaModel)?.let { _modelStatus.value = "Model: ${it.name}" }
             }
         }
     }
