@@ -36,7 +36,7 @@ class PlaceholderModel : LanguageModel {
 }
 
 /** A GGUF model running on the phone through llama.cpp. */
-class LlamaModel(private val handle: Long, val name: String) : LanguageModel {
+class LlamaModel(private val handle: Long, override val name: String) : LanguageModel {
 
     /** Timing of the last reply, for the status line. Empty until a reply finishes. */
     @Volatile
