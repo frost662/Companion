@@ -1,6 +1,7 @@
 package app.companion
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
@@ -214,9 +215,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _activeCharacter.value = character
         if (character != null && character.firstMessage.isNotBlank()) {
             viewModelScope.launch(Dispatchers.IO) {
-                // A new chat starts with the character's first message.
-                if (dao.count(id) == 0) {
-                    dao.insert(
+                // A chat is greeted once, when it is first opened. Deleting its messages
+                // later must not bring the greeting back.
+                val prefs = getApplication<Application>().getSharedPreferences("companion_chats", Context.MODE_PRIVATE)
+                val key = "greeted_$id"
+                if (!prefs.getBoolean(key, false)) {
+                    prefs.edit().putBoolean(key, true).apply()
+                    if (dao.count(id) == 0) dao.insert(
                         ChatMessage(
                             role = ROLE_COMPANION,
                             text = PromptBuilder.fillMacros(
