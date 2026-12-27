@@ -36,22 +36,44 @@ class PlaceholderModel : LanguageModel {
 }
 
 /** A GGUF model running on the phone through llama.cpp. */
-class LlamaModel(private val handle: Long, override val name: String) : LanguageModel {
+class LlamaModel(private val handle: Long, val name: String) : LanguageModel {
+
+    /** Timing of the last reply, for the status line. Empty until a reply finishes. */
+    @Volatile
+    var lastStats: String = ""
+        private set
 
     override fun reply(turns: List<ChatTurn>): Flow<String> = flow {
+        lastStats = ""
         val roles = turns.map { it.role }.toTypedArray()
         val contents = turns.map { it.text }.toTypedArray()
+        val promptStart = System.nanoTime()
         check(NativeLlm.nativeStart(handle, roles, contents, MAX_REPLY_TOKENS)) {
             "the conversation is too long for this model"
         }
+        val promptEnd = System.nanoTime()
+
         val text = StringBuilder()
         while (true) {
             val piece = NativeLlm.nativeNext(handle) ?: break
             text.append(piece)
             emit(text.toString())
         }
+        val genEnd = System.nanoTime()
+
+        val info = NativeLlm.nativeDebug(handle)
+        val generated = Regex("generated=(\\d+)").find(info)?.groupValues?.get(1)?.toInt() ?: 0
+        val promptTokens = Regex("prompt_tokens=(\\d+)").find(info)?.groupValues?.get(1) ?: "?"
+        val promptSeconds = (promptEnd - promptStart) / 1e9
+        val genSeconds = (genEnd - promptEnd) / 1e9
+        lastStats = "read $promptTokens tokens in %.1fs, %d words at %.1f tok/s".format(
+            promptSeconds,
+            generated,
+            generated / genSeconds.coerceAtLeast(0.001),
+        )
+
         if (text.isEmpty()) {
-            error("the model produced no text (${NativeLlm.nativeDebug(handle)})")
+            error("the model produced no text ($info)")
         }
     }.flowOn(Dispatchers.IO)
 

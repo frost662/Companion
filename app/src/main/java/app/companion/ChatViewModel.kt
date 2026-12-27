@@ -59,7 +59,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (replyId != 0L) dao.updateText(replyId, "Sorry, I couldn't reply: ${e.message}")
             } finally {
                 _busy.value = false
-                (model as? LlamaModel)?.let { _modelStatus.value = "Model: ${it.name}" }
+                (model as? LlamaModel)?.let {
+                    val stats = it.lastStats
+                    _modelStatus.value = if (stats.isEmpty()) "Model: ${it.name}" else "${it.name}: $stats"
+                }
             }
         }
     }

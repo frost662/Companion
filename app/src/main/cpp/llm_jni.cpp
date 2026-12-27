@@ -22,6 +22,7 @@ struct Engine {
     int remaining = 0;
     bool active = false;
     int generated = 0;
+    int promptTokens = 0;
     llama_token firstTok = -1;
     int nanCount = 0;
     int logitCount = 0;
@@ -170,6 +171,7 @@ Java_app_companion_NativeLlm_nativeStart(JNIEnv *env, jobject, jlong handle, job
                                          tokens.data(), needed, true, true);
     if (count < 0) return JNI_FALSE;
     tokens.resize(static_cast<size_t>(count));
+    e->promptTokens = count;
 
     const int32_t nCtx = static_cast<int32_t>(llama_n_ctx(e->ctx));
     if (count + maxTokens > nCtx) {
@@ -274,7 +276,9 @@ Java_app_companion_NativeLlm_nativeDebug(JNIEnv *env, jobject, jlong handle) {
     if (!e) return toJavaString(env, std::string("no engine"));
     char buf[256];
     const int eog = (e->firstTok >= 0) ? (llama_vocab_is_eog(e->vocab, e->firstTok) ? 1 : 0) : -1;
-    snprintf(buf, sizeof(buf), "generated=%d, first_token=%d, first_is_end=%d, nan_logits=%d of %d",
-             e->generated, static_cast<int>(e->firstTok), eog, e->nanCount, e->logitCount);
+    snprintf(buf, sizeof(buf),
+             "generated=%d, prompt_tokens=%d, first_token=%d, first_is_end=%d, nan_logits=%d of %d",
+             e->generated, e->promptTokens, static_cast<int>(e->firstTok), eog, e->nanCount,
+             e->logitCount);
     return toJavaString(env, std::string(buf));
 }
