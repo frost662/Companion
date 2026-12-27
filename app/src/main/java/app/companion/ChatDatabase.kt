@@ -1,6 +1,7 @@
 package app.companion
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -24,6 +25,7 @@ data class ChatMessage(
     val text: String,
     val createdAt: Long = System.currentTimeMillis(),
     val characterId: Long = 0,
+    @ColumnInfo(defaultValue = "0") val favorite: Boolean = false,
 )
 
 @Dao
@@ -44,11 +46,17 @@ interface ChatDao {
     @Query("UPDATE messages SET text = :text WHERE id = :id")
     suspend fun updateText(id: Long, text: String)
 
+    @Query("UPDATE messages SET favorite = :favorite WHERE id = :id")
+    suspend fun setFavorite(id: Long, favorite: Boolean)
+
+    @Query("DELETE FROM messages WHERE id = :id")
+    suspend fun delete(id: Long)
+
     @Query("DELETE FROM messages WHERE characterId = :chatId")
     suspend fun deleteChat(chatId: Long)
 }
 
-@Database(entities = [ChatMessage::class], version = 2, exportSchema = false)
+@Database(entities = [ChatMessage::class], version = 3, exportSchema = false)
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
 
@@ -60,9 +68,15 @@ abstract class ChatDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun create(context: Context): ChatDatabase =
             Room.databaseBuilder(context, ChatDatabase::class.java, "companion.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

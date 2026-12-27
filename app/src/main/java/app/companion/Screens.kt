@@ -1,7 +1,23 @@
 package app.companion
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.PostAdd
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -217,18 +233,23 @@ fun ChatScreen(
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(messages, key = { it.id }) { MessageBubble(it) }
+                items(messages, key = { it.id }) { MessageBubble(it, chat, messages, busy) }
             }
         }
     }
 }
 
 @Composable
-fun MessageBubble(message: ChatMessage) {
+fun MessageBubble(message: ChatMessage, chat: ChatViewModel, shown: List<ChatMessage>, busy: Boolean) {
+    val context = LocalContext.current
     val fromUser = message.role == ROLE_USER
-    Row(
+    var editing by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (fromUser) Arrangement.End else Arrangement.Start,
+        horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start,
     ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -241,6 +262,88 @@ fun MessageBubble(message: ChatMessage) {
                 modifier = Modifier.padding(12.dp),
             )
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            ActionIcon(Icons.Outlined.ContentCopy, "Copy") {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("message", message.text))
+                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+            }
+            if (fromUser) {
+                ActionIcon(Icons.Outlined.Edit, "Edit") {
+                    draft = message.text
+                    editing = true
+                }
+            } else {
+                ActionIcon(Icons.Outlined.Refresh, "Regenerate", enabled = !busy) {
+                    chat.regenerate(message, shown)
+                }
+                ActionIcon(Icons.Outlined.PostAdd, "Extend", enabled = !busy) {
+                    chat.extend(message, shown)
+                }
+                ActionIcon(
+                    icon = if (message.favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    label = if (message.favorite) "Unfavorite" else "Favorite",
+                    tint = if (message.favorite) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                ) { chat.toggleFavorite(message) }
+                // Placeholder until text-to-speech is added.
+                ActionIcon(Icons.Outlined.VolumeUp, "Read aloud (coming soon)", enabled = false) {}
+            }
+            ActionIcon(Icons.Outlined.Delete, "Delete") { confirmDelete = true }
+        }
+    }
+
+    if (editing) {
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("Edit message") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    chat.editMessage(message.id, draft)
+                    editing = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this message?") },
+            text = { Text("This can't be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    chat.deleteMessage(message.id)
+                    confirmDelete = false
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ActionIcon(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean = true,
+    tint: Color = LocalContentColor.current,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(36.dp)) {
+        Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp), tint = tint)
     }
 }
 

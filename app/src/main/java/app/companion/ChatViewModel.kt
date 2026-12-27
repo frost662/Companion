@@ -107,35 +107,102 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             _busy.value = true
-            var replyId = 0L
             try {
                 val chatId = _chatId.value
-                val system = PromptBuilder.systemPrompt(_profile.value, _activeCharacter.value)
                 val history = dao.latest(chatId, HISTORY_LIMIT).reversed()
-                val turns = PromptBuilder.build(system, history, message)
+                val turns = PromptBuilder.build(systemFor(), history, message)
                 dao.insert(ChatMessage(role = ROLE_USER, text = message, characterId = chatId))
-                replyId = dao.insert(ChatMessage(role = ROLE_COMPANION, text = "", characterId = chatId))
-                val started = System.currentTimeMillis()
-                var firstSeen = false
-                _modelStatus.value = "Thinking..."
-                model.reply(turns, _settings.value).collect { partial ->
-                    if (!firstSeen) {
-                        firstSeen = true
-                        val seconds = (System.currentTimeMillis() - started) / 1000.0
-                        _modelStatus.value = "First words after %.1fs".format(seconds)
-                    }
-                    dao.updateText(replyId, partial)
-                }
+                val replyId = dao.insert(ChatMessage(role = ROLE_COMPANION, text = "", characterId = chatId))
+                answer(replyId, "", turns)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (replyId != 0L) dao.updateText(replyId, "Sorry, I couldn't reply: ${e.message}")
+                _modelStatus.value = "Couldn't send: ${e.message}"
             } finally {
                 _busy.value = false
-                (model as? LlamaModel)?.let {
-                    val stats = it.lastStats
-                    _modelStatus.value = if (stats.isEmpty()) "Model: ${it.name}" else "${it.name}: $stats"
-                }
+                showStats()
             }
+        }
+    }
+
+    /** Asks the model again for a companion reply, from the user message before it. */
+    fun regenerate(reply: ChatMessage, shown: List<ChatMessage>) {
+        if (_busy.value) return
+        val i = shown.indexOfFirst { it.id == reply.id }
+        if (i < 0) return
+        val j = (i - 1 downTo 0).firstOrNull { shown[it].role == ROLE_USER } ?: return
+        val userText = shown[j].text
+        val history = shown.subList(0, j)
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val turns = PromptBuilder.build(systemFor(), history, userText)
+                dao.updateText(reply.id, "")
+                answer(reply.id, "", turns)
+            } finally {
+                _busy.value = false
+                showStats()
+            }
+        }
+    }
+
+    /** Asks the model to carry on a companion reply, adding to the same message. */
+    fun extend(reply: ChatMessage, shown: List<ChatMessage>) {
+        if (_busy.value) return
+        val i = shown.indexOfFirst { it.id == reply.id }
+        if (i < 0) return
+        val existing = shown[i].text
+        val turns = PromptBuilder.build(systemFor(), shown.subList(0, i + 1), CONTINUE_PROMPT)
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                answer(reply.id, existing, turns)
+            } finally {
+                _busy.value = false
+                showStats()
+            }
+        }
+    }
+
+    fun editMessage(id: Long, text: String) {
+        val edited = text.trim()
+        if (edited.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) { dao.updateText(id, edited) }
+    }
+
+    fun deleteMessage(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { dao.delete(id) }
+    }
+
+    fun toggleFavorite(message: ChatMessage) {
+        viewModelScope.launch(Dispatchers.IO) { dao.setFavorite(message.id, !message.favorite) }
+    }
+
+    private fun systemFor(): String = PromptBuilder.systemPrompt(_profile.value, _activeCharacter.value)
+
+    /** Streams the model's reply into one message. The text shown is prefix + what the model writes. */
+    private suspend fun answer(replyId: Long, prefix: String, turns: List<ChatTurn>) {
+        val started = System.currentTimeMillis()
+        var firstSeen = false
+        _modelStatus.value = "Thinking..."
+        try {
+            model.reply(turns, _settings.value).collect { partial ->
+                if (!firstSeen) {
+                    firstSeen = true
+                    val seconds = (System.currentTimeMillis() - started) / 1000.0
+                    _modelStatus.value = "First words after %.1fs".format(seconds)
+                }
+                dao.updateText(replyId, prefix + partial)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            dao.updateText(replyId, prefix + "Sorry, I couldn't reply: ${e.message}")
+        }
+    }
+
+    private fun showStats() {
+        (model as? LlamaModel)?.let {
+            val stats = it.lastStats
+            _modelStatus.value = if (stats.isEmpty()) "Model: ${it.name}" else "${it.name}: $stats"
         }
     }
 
@@ -505,5 +572,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val HISTORY_LIMIT = 20
+        const val CONTINUE_PROMPT =
+            "Continue your last reply exactly where it stopped. Do not repeat anything you already wrote."
     }
 }
