@@ -258,6 +258,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteThread(thread: ChatThread) {
+        speech.stop()
         viewModelScope.launch(Dispatchers.IO) {
             dao.deleteThreadMessages(thread.characterId, thread.threadId)
             dao.deleteThread(thread.characterId, thread.threadId)
@@ -266,6 +267,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteMessage(id: Long) {
+        // Deleting the reply being read aloud stops it.
+        if (speech.speaking.value == "m$id") speech.stop()
         viewModelScope.launch(Dispatchers.IO) { dao.delete(id) }
     }
 

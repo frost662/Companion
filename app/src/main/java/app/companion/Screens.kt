@@ -17,7 +17,11 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.RadioButton
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.menuAnchor
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalContentColor
@@ -215,13 +219,18 @@ fun ChatScreen(
                 ) {
                     OutlinedTextField(
                         value = input,
-                        onValueChange = { input = it },
+                        onValueChange = {
+                            input = it
+                            // Typing a new message stops the reply being read aloud.
+                            if (it.isNotEmpty()) chat.stopSpeaking()
+                        },
                         modifier = Modifier.weight(1f),
                         placeholder = { Text("Message ${profile.name}") },
                         maxLines = 4,
                     )
                     IconButton(
                         onClick = {
+                            chat.stopSpeaking()
                             chat.send(input)
                             input = ""
                         },
@@ -474,17 +483,47 @@ fun SettingsScreen(chat: ChatViewModel, onBack: () -> Unit, onChooseFolder: () -
                 )
             }
             val sample = "Hi, I'm ${savedProfile.name}. This is how I sound."
-            voices.forEach { v ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = v.name == chosenVoice, onClick = { chat.setVoice(v.name) })
-                    Column(modifier = Modifier.weight(1f).clickable { chat.setVoice(v.name) }) {
-                        Text(voiceTitle(v), style = MaterialTheme.typography.bodyMedium)
-                        Text(v.name, style = MaterialTheme.typography.labelSmall)
+            if (voices.isNotEmpty()) {
+                var voiceMenu by remember { mutableStateOf(false) }
+                val chosen = voices.find { it.name == chosenVoice }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    ExposedDropdownMenuBox(
+                        expanded = voiceMenu,
+                        onExpandedChange = { voiceMenu = it },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        OutlinedTextField(
+                            value = chosen?.let { voiceTitle(it) } ?: "Choose a voice",
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Voice") },
+                            supportingText = {
+                                if (chosen != null) Text(chosen.name, style = MaterialTheme.typography.labelSmall)
+                            },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = voiceMenu) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth(),
+                        )
+                        ExposedDropdownMenu(expanded = voiceMenu, onDismissRequest = { voiceMenu = false }) {
+                            voices.forEach { v ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(voiceTitle(v), style = MaterialTheme.typography.bodyMedium)
+                                            Text(v.name, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    },
+                                    onClick = {
+                                        chat.setVoice(v.name)
+                                        voiceMenu = false
+                                    },
+                                )
+                            }
+                        }
                     }
-                    IconButton(onClick = { chat.previewVoice(v.name, sample) }) {
+                    IconButton(
+                        onClick = { chosen?.let { chat.previewVoice(it.name, sample) } },
+                        enabled = chosen != null,
+                    ) {
                         Icon(Icons.Outlined.PlayArrow, contentDescription = "Preview voice")
                     }
                 }
