@@ -21,6 +21,15 @@ jobs:
         with:
           gradle-version: 8.10.2
 
+      # Native speech libraries (speech recognition and voices) from the sherpa-onnx release.
+      # They are not committed to the repo; the APK build fetches them here.
+      - name: Fetch sherpa-onnx native libraries
+        run: |
+          curl -fL -o sherpa.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-android.tar.bz2
+          tar xjf sherpa.tar.bz2
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp jniLibs/arm64-v8a/*.so app/src/main/jniLibs/arm64-v8a/
+
       - name: Build debug APK
         run: gradle :app:assembleDebug --no-daemon
 

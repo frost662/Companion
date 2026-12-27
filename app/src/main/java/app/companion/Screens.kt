@@ -18,6 +18,11 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.RadioButton
+import androidx.compose.material.icons.outlined.Mic
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -174,6 +179,11 @@ fun ChatScreen(
     val modelStatus by chat.modelStatus.collectAsStateWithLifecycle()
     var input by rememberSaveable { mutableStateOf("") }
     var showChats by rememberSaveable { mutableStateOf(false) }
+    val voiceState by chat.voiceChat.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) chat.toggleVoiceChat()
+    }
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.text) {
@@ -207,7 +217,13 @@ fun ChatScreen(
         bottomBar = {
             Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
                 Text(
-                    text = modelStatus,
+                    text = when (voiceState) {
+                        VoiceChatState.OFF -> modelStatus
+                        VoiceChatState.LOADING -> "Loading voice models..."
+                        VoiceChatState.LISTENING -> "Listening. Pause when you're done talking."
+                        VoiceChatState.THINKING -> "Thinking..."
+                        VoiceChatState.SPEAKING -> "Speaking..."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
@@ -226,6 +242,22 @@ fun ChatScreen(
                         placeholder = { Text("Message ${profile.name}") },
                         maxLines = 4,
                     )
+                    IconButton(onClick = {
+                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (voiceState != VoiceChatState.OFF || granted) {
+                            chat.toggleVoiceChat()
+                        } else {
+                            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }) {
+                        Icon(
+                            Icons.Outlined.Mic,
+                            contentDescription = "Voice chat",
+                            tint = if (voiceState != VoiceChatState.OFF) MaterialTheme.colorScheme.primary
+                            else LocalContentColor.current,
+                        )
+                    }
                     IconButton(
                         onClick = {
                             chat.stopSpeaking()
@@ -481,7 +513,54 @@ fun SettingsScreen(chat: ChatViewModel, onBack: () -> Unit, onChooseFolder: () -
                 )
             }
             val sample = "Hi, I'm ${savedProfile.name}. This is how I sound."
-            if (voices.isNotEmpty()) {
+            val piperVoice by chat.piperVoice.collectAsStateWithLifecycle()
+            val installed by chat.voiceInstalled.collectAsStateWithLifecycle()
+            val downloads by chat.voiceDownloads.collectAsStateWithLifecycle()
+            val voiceNotice by chat.voiceNotice.collectAsStateWithLifecycle()
+            Text("Voice for replies", style = MaterialTheme.typography.titleMedium)
+            VoiceModelRow(
+                title = "Phone voice",
+                description = "Uses the voice built into your phone. Nothing to download.",
+                ready = true,
+                selected = piperVoice.isEmpty(),
+                progress = null,
+                onSelect = { chat.usePiperVoice("") },
+                onDownload = {},
+                onPreview = null,
+            )
+            VoiceModels.all.filter { it.kind == VoiceModel.Kind.SPEAK }.forEach { m ->
+                VoiceModelRow(
+                    title = m.title,
+                    description = m.description,
+                    ready = m.id in installed,
+                    selected = piperVoice == m.id,
+                    progress = downloads[m.id],
+                    onSelect = { chat.usePiperVoice(m.id) },
+                    onDownload = { chat.downloadVoice(m) },
+                    onPreview = { chat.previewModel(m.id, sample) },
+                )
+            }
+            Text("Voice chat", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Voice chat needs both of these models. Tap the mic in a chat to start talking.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            VoiceModels.all.filter { it.kind != VoiceModel.Kind.SPEAK }.forEach { m ->
+                VoiceModelRow(
+                    title = m.title,
+                    description = m.description,
+                    ready = m.id in installed,
+                    selected = false,
+                    progress = downloads[m.id],
+                    onSelect = null,
+                    onDownload = { chat.downloadVoice(m) },
+                    onPreview = null,
+                )
+            }
+            if (voiceNotice.isNotEmpty()) {
+                Text(voiceNotice, style = MaterialTheme.typography.bodySmall)
+            }
+            if (voices.isNotEmpty() && piperVoice.isEmpty()) {
                 var voiceMenu by remember { mutableStateOf(false) }
                 val chosen = voices.find { it.name == chosenVoice }
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -881,6 +960,45 @@ private fun EmptyHint(text: String) {
 }
 
 @Composable
+/** One voice model: radio to use it (when it is ready), then download, progress or preview. */
+@Composable
+private fun VoiceModelRow(
+    title: String,
+    description: String,
+    ready: Boolean,
+    selected: Boolean,
+    progress: Float?,
+    onSelect: (() -> Unit)?,
+    onDownload: () -> Unit,
+    onPreview: (() -> Unit)?,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (onSelect != null) {
+                RadioButton(selected = selected && ready, onClick = { if (ready) onSelect() }, enabled = ready)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium)
+                Text(description, style = MaterialTheme.typography.labelSmall)
+            }
+            when {
+                progress != null -> Text(
+                    if (progress < 0) "..." else "${(progress * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                ready && onPreview != null -> IconButton(onClick = onPreview) {
+                    Icon(Icons.Outlined.PlayArrow, contentDescription = "Preview voice")
+                }
+                ready -> Text("Ready", style = MaterialTheme.typography.labelMedium)
+                else -> Button(onClick = onDownload) { Text("Download") }
+            }
+        }
+        if (progress != null && progress >= 0f) {
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
 private fun voiceTitle(v: VoiceOption): String =
     listOfNotNull(v.locale, v.female?.let { if (it) "Female" else "Male" }).joinToString(" · ")
 

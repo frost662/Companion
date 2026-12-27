@@ -76,4 +76,6 @@ dependencies {
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
+    // Unpacks the downloaded .tar.bz2 voice models.
+    implementation("org.apache.commons:commons-compress:1.26.1")
 }

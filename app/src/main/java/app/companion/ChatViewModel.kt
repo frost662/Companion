@@ -1,6 +1,10 @@
 package app.companion
 
 import android.app.Application
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import com.k2fsa.sherpa.onnx.Vad
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -13,6 +17,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -41,21 +49,221 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var loadedContext = 0
 
     private val speech = SpeechEngine(app)
-    /** What is being read aloud: "m<messageId>" for a reply, "preview" for a voice sample, or null. */
-    val speaking: StateFlow<String?> = speech.speaking
+    private val narratorSpeaking = MutableStateFlow<String?>(null)
+
+    /** What is being read aloud: "m<messageId>" for a reply, "preview", "voice" in voice chat, or null. */
+    val speaking: StateFlow<String?> = combine(speech.speaking, narratorSpeaking) { phone, piper -> piper ?: phone }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val ttsVoices: StateFlow<List<VoiceOption>> = speech.voices
     val ttsVoice: StateFlow<String?> = speech.voice
 
+    // Voice models: which Piper voice speaks, what is installed, and downloads in progress.
+    private val voicePrefs = app.getSharedPreferences("companion_voice", Context.MODE_PRIVATE)
+    private val _piperVoice = MutableStateFlow(voicePrefs.getString("tts_model", "") ?: "")
+    /** The downloaded Piper voice that speaks replies, or "" for the phone's own voice. */
+    val piperVoice: StateFlow<String> = _piperVoice
+    private val _voiceInstalled = MutableStateFlow(VoiceModels.installedIds(app))
+    val voiceInstalled: StateFlow<Set<String>> = _voiceInstalled
+    private val _voiceDownloads = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val voiceDownloads: StateFlow<Map<String, Float>> = _voiceDownloads
+    private val _voiceNotice = MutableStateFlow("")
+    val voiceNotice: StateFlow<String> = _voiceNotice
+
+    private val _voiceChat = MutableStateFlow(VoiceChatState.OFF)
+    val voiceChat: StateFlow<VoiceChatState> = _voiceChat
+
+    private var narrator: Narrator? = null
+    private var narratorModel = ""
+    private var narrationJob: Job? = null
+    private var voiceJob: Job? = null
+    private var ears: Ears? = null
+
     fun toggleSpeak(message: ChatMessage) {
         val key = "m${message.id}"
-        if (speech.speaking.value == key) speech.stop() else speech.speak(message.text, key)
+        if (speaking.value == key) stopSpeaking() else say(message.text, key)
     }
 
-    fun stopSpeaking() = speech.stop()
+    /** Reads a reply aloud with the chosen voice: a downloaded Piper voice, or the phone's own voice. */
+    private fun say(text: String, key: String) {
+        stopSpeaking()
+        val model = pickedPiper()
+        if (model == null) {
+            speech.speak(text, key)
+        } else {
+            narrationJob = viewModelScope.launch(Dispatchers.IO) { narrateNow(text, key, model) }
+        }
+    }
+
+    fun stopSpeaking() {
+        speech.stop()
+        narrationJob?.cancel()
+        narrationJob = null
+        narratorSpeaking.value = null
+    }
 
     fun setVoice(name: String) = speech.setVoice(name)
 
     fun previewVoice(name: String, sample: String) = speech.speak(sample, "preview", name)
+
+    /** Plays a voice sample with a downloaded Piper voice. */
+    fun previewModel(id: String, sample: String) {
+        stopSpeaking()
+        narrationJob = viewModelScope.launch(Dispatchers.IO) { narrateNow(sample, "preview", id) }
+    }
+
+    /** Chooses the voice for replies: a downloaded Piper voice, or "" for the phone's own voice. */
+    fun usePiperVoice(id: String) {
+        voicePrefs.edit().putString("tts_model", id).apply()
+        _piperVoice.value = id
+    }
+
+    /** The chosen Piper voice, if it is downloaded. */
+    private fun pickedPiper(): String? {
+        val id = _piperVoice.value
+        val model = VoiceModels.find(id) ?: return null
+        return id.takeIf { VoiceModels.isInstalled(app, model) }
+    }
+
+    /** Generates and plays text with a Piper voice. Returns when playback ends or is stopped. */
+    private suspend fun narrateNow(text: String, key: String, modelId: String) {
+        val spoken = cleanForSpeech(text)
+        if (spoken.isEmpty()) return
+        try {
+            val n = narratorFor(modelId) ?: return
+            narratorSpeaking.value = key
+            val audio = n.generate(spoken)
+            n.play(audio) { narratorSpeaking.value != key }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            _voiceNotice.value = "Couldn't speak: ${e.message}"
+        } finally {
+            if (narratorSpeaking.value == key) narratorSpeaking.value = null
+        }
+    }
+
+    @Synchronized
+    private fun narratorFor(modelId: String): Narrator? {
+        if (narrator != null && narratorModel == modelId) return narrator
+        val files = VoiceModels.piperFiles(app, modelId) ?: return null
+        narrator?.release()
+        narrator = null
+        return Narrator(files[0], files[1]).also {
+            narrator = it
+            narratorModel = modelId
+        }
+    }
+
+    /** Downloads a voice model in the background and reports progress. */
+    fun downloadVoice(model: VoiceModel) {
+        if (_voiceDownloads.value.containsKey(model.id)) return
+        _voiceDownloads.value = _voiceDownloads.value + (model.id to 0f)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                VoiceModels.install(app, model) { fraction ->
+                    _voiceDownloads.value = _voiceDownloads.value + (model.id to fraction)
+                }
+                _voiceNotice.value = "${model.title} is ready"
+            } catch (e: Exception) {
+                _voiceNotice.value = "Couldn't download ${model.title}: ${e.message}"
+            } finally {
+                _voiceDownloads.value = _voiceDownloads.value - model.id
+                _voiceInstalled.value = VoiceModels.installedIds(app)
+            }
+        }
+    }
+
+    /** Starts or stops hands-free voice chat. The microphone permission must already be granted. */
+    fun toggleVoiceChat() {
+        if (_voiceChat.value == VoiceChatState.OFF) startVoiceChat() else stopVoiceChat()
+    }
+
+    private fun startVoiceChat() {
+        _voiceChat.value = VoiceChatState.LOADING
+        voiceJob = viewModelScope.launch(Dispatchers.IO) {
+            var recorder: AudioRecord? = null
+            var detector: Vad? = null
+            try {
+                val listener = loadEars()
+                    ?: error("download the Whisper and Silero voice models in Settings first")
+                detector = listener.newDetector()
+                val bufferSize = maxOf(
+                    AudioRecord.getMinBufferSize(Ears.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT),
+                    16_384,
+                )
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    Ears.SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_FLOAT,
+                    bufferSize,
+                )
+                recorder.startRecording()
+                val chunk = FloatArray(512)
+                _voiceChat.value = VoiceChatState.LISTENING
+                while (isActive) {
+                    val n = recorder.read(chunk, 0, chunk.size, AudioRecord.READ_BLOCKING)
+                    // Audio is skipped while the reply is made and spoken, so the phone doesn't hear itself.
+                    if (n <= 0 || _voiceChat.value != VoiceChatState.LISTENING) continue
+                    detector.acceptWaveform(chunk.copyOf(n))
+                    while (!detector.empty()) {
+                        val heard = listener.transcribe(detector.front().samples).trim()
+                        detector.pop()
+                        if (heard.isNotEmpty()) answerAloud(heard)
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _voiceNotice.value = "Voice chat stopped: ${e.message}"
+                _modelStatus.value = "Voice chat stopped: ${e.message}"
+            } finally {
+                recorder?.let {
+                    runCatching { it.stop() }
+                    it.release()
+                }
+                detector?.release()
+                _voiceChat.value = VoiceChatState.OFF
+            }
+        }
+    }
+
+    fun stopVoiceChat() {
+        _voiceChat.value = VoiceChatState.OFF
+        voiceJob?.cancel()
+        voiceJob = null
+        stopSpeaking()
+    }
+
+    /** Sends what was heard, waits for the reply, and speaks it. */
+    private suspend fun answerAloud(heard: String) {
+        _voiceChat.value = VoiceChatState.THINKING
+        send(heard)
+        withTimeoutOrNull(3_000) { busy.first { it } }
+        busy.first { !it }
+        val reply = latestReply() ?: return
+        _voiceChat.value = VoiceChatState.SPEAKING
+        val model = pickedPiper()
+        if (model != null) {
+            narrateNow(reply, "voice", model)
+        } else {
+            speech.speak(reply, "voice")
+            withTimeoutOrNull(60_000) { speaking.first { it != "voice" } }
+        }
+        delay(400)
+        if (_voiceChat.value != VoiceChatState.OFF) _voiceChat.value = VoiceChatState.LISTENING
+    }
+
+    private suspend fun latestReply(): String? {
+        val last = dao.latest(_chatId.value, _threadId.value, 1).firstOrNull() ?: return null
+        return last.takeIf { it.role == ROLE_COMPANION }?.text?.takeIf { it.isNotBlank() }
+    }
+
+    @Synchronized
+    private fun loadEars(): Ears? {
+        ears?.let { return it }
+        val whisper = VoiceModels.whisperFiles(app) ?: return null
+        val detector = VoiceModels.detectorFile(app) ?: return null
+        return Ears(whisper, detector).also { ears = it }
+    }
 
     /** The chat currently shown: 0 for the default companion, otherwise a character's id. */
     private val _chatId = MutableStateFlow(settingsStore.activeCharacterId())
@@ -258,7 +466,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteThread(thread: ChatThread) {
-        speech.stop()
+        stopSpeaking()
         viewModelScope.launch(Dispatchers.IO) {
             dao.deleteThreadMessages(thread.characterId, thread.threadId)
             dao.deleteThread(thread.characterId, thread.threadId)
@@ -268,7 +476,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteMessage(id: Long) {
         // Deleting the reply being read aloud stops it.
-        if (speech.speaking.value == "m$id") speech.stop()
+        if (speaking.value == "m$id") stopSpeaking()
         viewModelScope.launch(Dispatchers.IO) { dao.delete(id) }
     }
 
@@ -679,6 +887,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         (model as? LlamaModel)?.close()
         speech.shutdown()
+        voiceJob?.cancel()
+        ears?.release()
+        narrator?.release()
         super.onCleared()
     }
 

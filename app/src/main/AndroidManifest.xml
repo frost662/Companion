@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Used only to download models from Hugging Face when you ask. No chat data is sent. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Voice chat listens through the microphone while it is on. Asked for the first time you tap the mic. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Lets the app find the phone's text-to-speech engine and its voices (Android 11+). -->
     <queries>
         <intent>

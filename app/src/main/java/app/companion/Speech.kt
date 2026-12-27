@@ -105,11 +105,12 @@ class SpeechEngine(context: Context) {
             }
         }
 
-        /** Removes roleplay markup so the voice reads the words, not the asterisks and quotes. */
-        fun cleanForSpeech(text: String): String =
-            text.replace(Regex("\\*+"), "")
-                .replace(Regex("[\"\u201C\u201D]"), "")
-                .replace(Regex("\\s+"), " ")
-                .trim()
     }
 }
+
+/** Removes roleplay markup so the voice reads the words, not the asterisks and quotes. */
+fun cleanForSpeech(text: String): String =
+    text.replace(Regex("\\*+"), "")
+        .replace(Regex("[\"\u201C\u201D]"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()

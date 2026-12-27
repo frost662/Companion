@@ -5,3 +5,6 @@ local.properties
 *.apk
 *.iml
 app/.cxx/
+
+# Native speech libraries, fetched by the build (see .github/workflows/android.yml)
+app/src/main/jniLibs/
