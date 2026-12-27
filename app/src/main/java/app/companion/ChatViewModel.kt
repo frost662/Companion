@@ -16,7 +16,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -42,8 +44,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val _chatId = MutableStateFlow(settingsStore.activeCharacterId())
     val activeCharacterId: StateFlow<Long> = _chatId
 
-    val messages: StateFlow<List<ChatMessage>> = _chatId
-        .flatMapLatest { dao.observe(it) }
+    // Each character remembers which of its chats was open.
+    private val chatPrefs = app.getSharedPreferences("companion_chats", Context.MODE_PRIVATE)
+    private val _threadId = MutableStateFlow(chatPrefs.getLong("thread_${_chatId.value}", 0L))
+
+    /** The open chat of the current character. 0 is the original chat. */
+    val activeThreadId: StateFlow<Long> = _threadId
+
+    val messages: StateFlow<List<ChatMessage>> = combine(_chatId, _threadId) { c, t -> c to t }
+        .flatMapLatest { (c, t) -> dao.observe(c, t) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** The current character's chats. The original chat is always listed, last. */
+    val threads: StateFlow<List<ChatThread>> = _chatId
+        .flatMapLatest { c ->
+            dao.observeThreads(c).map { rows ->
+                if (rows.any { it.threadId == 0L }) rows else rows + ChatThread(c, 0L, "Chat", 0L)
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _profile = MutableStateFlow(profileStore.load())
@@ -110,10 +128,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             _busy.value = true
             try {
                 val chatId = _chatId.value
-                val history = dao.latest(chatId, HISTORY_LIMIT).reversed()
+                val threadId = _threadId.value
+                val history = dao.latest(chatId, threadId, HISTORY_LIMIT).reversed()
                 val turns = PromptBuilder.build(systemFor(), history, message)
-                dao.insert(ChatMessage(role = ROLE_USER, text = message, characterId = chatId))
-                val replyId = dao.insert(ChatMessage(role = ROLE_COMPANION, text = "", characterId = chatId))
+                dao.insert(ChatMessage(role = ROLE_USER, text = message, characterId = chatId, threadId = threadId))
+                val replyId = dao.insert(
+                    ChatMessage(role = ROLE_COMPANION, text = "", characterId = chatId, threadId = threadId),
+                )
                 answer(replyId, "", turns)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -164,10 +185,67 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun editMessage(id: Long, text: String) {
+    /**
+     * Saves an edited message. Editing the last message answers it again, which covers a reply that was deleted.
+     */
+    fun editMessage(message: ChatMessage, text: String, shown: List<ChatMessage>) {
         val edited = text.trim()
         if (edited.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) { dao.updateText(id, edited) }
+        val i = shown.indexOfFirst { it.id == message.id }
+        val answerAgain = message.role == ROLE_USER && i >= 0 && i == shown.lastIndex && !_busy.value
+        if (!answerAgain) {
+            viewModelScope.launch(Dispatchers.IO) { dao.updateText(message.id, edited) }
+            return
+        }
+        val history = shown.subList(0, i)
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                dao.updateText(message.id, edited)
+                val replyId = dao.insert(
+                    ChatMessage(
+                        role = ROLE_COMPANION,
+                        text = "",
+                        characterId = message.characterId,
+                        threadId = message.threadId,
+                    ),
+                )
+                answer(replyId, "", PromptBuilder.build(systemFor(), history, edited))
+            } finally {
+                _busy.value = false
+                showStats()
+            }
+        }
+    }
+
+    /** Starts a new chat for the current character and opens it. */
+    fun startNewChat() {
+        val id = _chatId.value
+        val threadId = System.currentTimeMillis()
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.upsertThread(ChatThread(id, threadId, "New chat", threadId))
+        }
+        switchThread(threadId)
+        greet(_activeCharacter.value, threadId)
+    }
+
+    fun switchThread(threadId: Long) {
+        chatPrefs.edit().putLong("thread_${_chatId.value}", threadId).apply()
+        _threadId.value = threadId
+    }
+
+    fun renameThread(thread: ChatThread, title: String) {
+        val name = title.trim()
+        if (name.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) { dao.upsertThread(thread.copy(title = name)) }
+    }
+
+    fun deleteThread(thread: ChatThread) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.deleteThreadMessages(thread.characterId, thread.threadId)
+            dao.deleteThread(thread.characterId, thread.threadId)
+        }
+        if (_chatId.value == thread.characterId && _threadId.value == thread.threadId) switchThread(0L)
     }
 
     fun deleteMessage(id: Long) {
@@ -211,28 +289,35 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun selectCharacter(id: Long) {
         settingsStore.setActiveCharacter(id)
         _chatId.value = id
+        _threadId.value = chatPrefs.getLong("thread_$id", 0L)
         val character = if (id == 0L) null else _characters.value.find { it.id == id }
         _activeCharacter.value = character
-        if (character != null && character.firstMessage.isNotBlank()) {
-            viewModelScope.launch(Dispatchers.IO) {
-                // A chat is greeted once, when it is first opened. Deleting its messages
-                // later must not bring the greeting back.
-                val prefs = getApplication<Application>().getSharedPreferences("companion_chats", Context.MODE_PRIVATE)
-                val key = "greeted_$id"
-                if (!prefs.getBoolean(key, false)) {
-                    prefs.edit().putBoolean(key, true).apply()
-                    if (dao.count(id) == 0) dao.insert(
-                        ChatMessage(
-                            role = ROLE_COMPANION,
-                            text = PromptBuilder.fillMacros(
-                                character.firstMessage.trim(),
-                                character.name,
-                                PromptBuilder.USER_NAME,
-                            ),
-                            characterId = id,
+        greet(character, _threadId.value)
+    }
+
+    /**
+     * A chat is greeted once, when it is first opened. Deleting its messages
+     * later must not bring the greeting back.
+     */
+    private fun greet(character: Character?, threadId: Long) {
+        if (character == null || character.firstMessage.isBlank()) return
+        val id = character.id
+        viewModelScope.launch(Dispatchers.IO) {
+            val key = if (threadId == 0L) "greeted_$id" else "greeted_${id}_$threadId"
+            if (!chatPrefs.getBoolean(key, false)) {
+                chatPrefs.edit().putBoolean(key, true).apply()
+                if (dao.count(id, threadId) == 0) dao.insert(
+                    ChatMessage(
+                        role = ROLE_COMPANION,
+                        text = PromptBuilder.fillMacros(
+                            character.firstMessage.trim(),
+                            character.name,
+                            PromptBuilder.USER_NAME,
                         ),
-                    )
-                }
+                        characterId = id,
+                        threadId = threadId,
+                    ),
+                )
             }
         }
     }
@@ -256,6 +341,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val name = _characters.value.find { it.id == id }?.name ?: "character"
             characterStore.delete(id)
             dao.deleteChat(id)
+            dao.deleteThreads(id)
             if (_chatId.value == id) selectCharacter(0L)
             _characterNotice.value = "Deleted $name and its chat"
             refreshCharacters()

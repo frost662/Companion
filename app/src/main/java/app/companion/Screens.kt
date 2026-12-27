@@ -11,6 +11,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.PostAdd
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -166,10 +167,15 @@ fun ChatScreen(
     val busy by chat.busy.collectAsStateWithLifecycle()
     val modelStatus by chat.modelStatus.collectAsStateWithLifecycle()
     var input by rememberSaveable { mutableStateOf("") }
+    var showChats by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.text) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    }
+
+    if (showChats) {
+        ChatPanel(chat) { showChats = false }
     }
 
     Scaffold(
@@ -182,6 +188,9 @@ fun ChatScreen(
                     }
                     IconButton(onClick = onOpenCharacters) {
                         Icon(Icons.Outlined.TheaterComedy, contentDescription = "Characters")
+                    }
+                    IconButton(onClick = { showChats = true }) {
+                        Icon(Icons.Outlined.Forum, contentDescription = "Chats")
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Outlined.Settings, contentDescription = "Settings")
@@ -307,7 +316,7 @@ fun MessageBubble(message: ChatMessage, chat: ChatViewModel, shown: List<ChatMes
             },
             confirmButton = {
                 TextButton(onClick = {
-                    chat.editMessage(message.id, draft)
+                    chat.editMessage(message, draft, shown)
                     editing = false
                 }) { Text("Save") }
             },
