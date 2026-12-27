@@ -25,9 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Face
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TheaterComedy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -53,7 +53,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.roundToInt
@@ -154,13 +161,13 @@ fun ChatScreen(
                 title = { Text(activeCharacter?.name ?: profile.name) },
                 actions = {
                     IconButton(onClick = onOpenModels) {
-                        Icon(Icons.Filled.Memory, contentDescription = "Models")
+                        Icon(Icons.Outlined.Memory, contentDescription = "Models")
                     }
                     IconButton(onClick = onOpenCharacters) {
-                        Icon(Icons.Filled.Face, contentDescription = "Characters")
+                        Icon(Icons.Outlined.TheaterComedy, contentDescription = "Characters")
                     }
                     IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                        Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                     }
                 },
             )
@@ -230,11 +237,44 @@ fun MessageBubble(message: ChatMessage) {
             modifier = Modifier.widthIn(max = 300.dp),
         ) {
             Text(
-                text = message.text.ifEmpty { "..." },
+                text = styledReply(message.text.ifEmpty { "..." }),
                 modifier = Modifier.padding(12.dp),
             )
         }
     }
+}
+
+// Roleplay markup: *action*, "dialogue", **bold**, (out of character).
+private val MARKUP = Regex("""\*\*(.+?)\*\*|\*(.+?)\*|["“]([^"”\n]+)["”]|\(([^)\n]+)\)""")
+
+@Composable
+fun styledReply(text: String): AnnotatedString {
+    val dialogue = MaterialTheme.colorScheme.primary
+    val action = MaterialTheme.colorScheme.onSurfaceVariant
+    return remember(text, dialogue, action) { buildStyled(text, dialogue, action) }
+}
+
+fun buildStyled(text: String, dialogue: Color, action: Color): AnnotatedString = buildAnnotatedString {
+    var last = 0
+    for (m in MARKUP.findAll(text)) {
+        append(text.substring(last, m.range.first))
+        val bold = m.groups[1]
+        val act = m.groups[2]
+        val say = m.groups[3]
+        val ooc = m.groups[4]
+        when {
+            bold != null -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(bold.value) }
+            act != null -> withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = action)) { append(act.value) }
+            say != null -> withStyle(SpanStyle(color = dialogue, fontWeight = FontWeight.Medium)) {
+                append("\u201C" + say.value + "\u201D")
+            }
+            ooc != null -> withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = action)) {
+                append("(" + ooc.value + ")")
+            }
+        }
+        last = m.range.last + 1
+    }
+    append(text.substring(last))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

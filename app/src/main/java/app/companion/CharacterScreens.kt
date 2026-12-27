@@ -24,11 +24,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -88,11 +89,17 @@ fun CharactersScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onImport) {
-                        Icon(Icons.Filled.Download, contentDescription = "Import a Tavern card")
+                    FilledTonalIconButton(
+                        onClick = onImport,
+                        modifier = Modifier.padding(end = 8.dp).size(40.dp),
+                    ) {
+                        Icon(Icons.Filled.FileUpload, contentDescription = "Import a Tavern card", modifier = Modifier.size(22.dp))
                     }
-                    IconButton(onClick = onNew) {
-                        Icon(Icons.Filled.Add, contentDescription = "New character")
+                    FilledTonalIconButton(
+                        onClick = onNew,
+                        modifier = Modifier.padding(end = 12.dp).size(40.dp),
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = "New character", modifier = Modifier.size(22.dp))
                     }
                 },
             )
