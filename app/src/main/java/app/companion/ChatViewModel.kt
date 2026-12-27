@@ -40,6 +40,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var loadedThreads = 0
     private var loadedContext = 0
 
+    private val speech = SpeechEngine(app)
+    /** What is being read aloud: "m<messageId>" for a reply, "preview" for a voice sample, or null. */
+    val speaking: StateFlow<String?> = speech.speaking
+    val ttsVoices: StateFlow<List<VoiceOption>> = speech.voices
+    val ttsVoice: StateFlow<String?> = speech.voice
+
+    fun toggleSpeak(message: ChatMessage) {
+        val key = "m${message.id}"
+        if (speech.speaking.value == key) speech.stop() else speech.speak(message.text, key)
+    }
+
+    fun stopSpeaking() = speech.stop()
+
+    fun setVoice(name: String) = speech.setVoice(name)
+
+    fun previewVoice(name: String, sample: String) = speech.speak(sample, "preview", name)
+
     /** The chat currently shown: 0 for the default companion, otherwise a character's id. */
     private val _chatId = MutableStateFlow(settingsStore.activeCharacterId())
     val activeCharacterId: StateFlow<Long> = _chatId
@@ -658,6 +675,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         (model as? LlamaModel)?.close()
+        speech.shutdown()
         super.onCleared()
     }
 

@@ -13,7 +13,11 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.PostAdd
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.RadioButton
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalContentColor
@@ -256,6 +260,7 @@ fun MessageBubble(message: ChatMessage, chat: ChatViewModel, shown: List<ChatMes
     var editing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf(false) }
+    val speaking by chat.speaking.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -295,8 +300,12 @@ fun MessageBubble(message: ChatMessage, chat: ChatViewModel, shown: List<ChatMes
                     label = if (message.favorite) "Unfavorite" else "Favorite",
                     tint = if (message.favorite) MaterialTheme.colorScheme.primary else LocalContentColor.current,
                 ) { chat.toggleFavorite(message) }
-                // Placeholder until text-to-speech is added.
-                ActionIcon(Icons.Outlined.VolumeUp, "Read aloud (coming soon)", enabled = false) {}
+                val reading = speaking == "m${message.id}"
+                ActionIcon(
+                    icon = if (reading) Icons.Outlined.Stop else Icons.Outlined.VolumeUp,
+                    label = if (reading) "Stop reading" else "Read aloud",
+                    tint = if (reading) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                ) { chat.toggleSpeak(message) }
             }
             ActionIcon(Icons.Outlined.Delete, "Delete") { confirmDelete = true }
         }
@@ -448,6 +457,37 @@ fun SettingsScreen(chat: ChatViewModel, onBack: () -> Unit, onChooseFolder: () -
                 enabled = name.isNotBlank(),
             ) {
                 Text("Save profile")
+            }
+
+            SectionTitle("Voice")
+            val voices by chat.ttsVoices.collectAsStateWithLifecycle()
+            val chosenVoice by chat.ttsVoice.collectAsStateWithLifecycle()
+            Text(
+                "Voices for reading replies aloud, from your phone's text-to-speech engine. " +
+                    "Female voices are listed first.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (voices.isEmpty()) {
+                Text(
+                    "No voices found. Turn on a text-to-speech engine in your phone's settings, then reopen this page.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            val sample = "Hi, I'm ${savedProfile.name}. This is how I sound."
+            voices.forEach { v ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = v.name == chosenVoice, onClick = { chat.setVoice(v.name) })
+                    Column(modifier = Modifier.weight(1f).clickable { chat.setVoice(v.name) }) {
+                        Text(voiceTitle(v), style = MaterialTheme.typography.bodyMedium)
+                        Text(v.name, style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton(onClick = { chat.previewVoice(v.name, sample) }) {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = "Preview voice")
+                    }
+                }
             }
 
             SectionTitle("Downloads")
@@ -802,6 +842,10 @@ private fun EmptyHint(text: String) {
         Text(text, style = MaterialTheme.typography.bodyLarge)
     }
 }
+
+@Composable
+private fun voiceTitle(v: VoiceOption): String =
+    listOfNotNull(v.locale, v.female?.let { if (it) "Female" else "Male" }).joinToString(" · ")
 
 @Composable
 private fun SectionTitle(text: String) {
