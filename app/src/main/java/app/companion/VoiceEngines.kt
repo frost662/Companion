@@ -92,11 +92,14 @@ class Narrator(model: String, tokens: String) {
     /** Plays the audio. Returns early when shouldStop() becomes true. */
     fun play(audio: GeneratedAudio, shouldStop: () -> Boolean) {
         val rate = audio.sampleRate
-        val minBuffer = AudioTrack.getMinBufferSize(
-            rate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT,
-        )
+        // 16-bit PCM is accepted by every Android audio output. Float PCM at this
+        // rate gave "Invalid audio buffer size" on some phones.
+        val pcm = ShortArray(audio.samples.size) { i ->
+            (audio.samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+        }
+        val format = AudioFormat.ENCODING_PCM_16BIT
+        val minBuffer = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, format)
+        val bufferBytes = maxOf(if (minBuffer > 0) minBuffer else 0, rate)
         val track = AudioTrack(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -105,20 +108,20 @@ class Narrator(model: String, tokens: String) {
             AudioFormat.Builder()
                 .setSampleRate(rate)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                .setEncoding(format)
                 .build(),
-            maxOf(minBuffer, rate),
+            bufferBytes,
             AudioTrack.MODE_STREAM,
             AudioManager.AUDIO_SESSION_ID_GENERATE,
         )
         try {
+            check(track.state == AudioTrack.STATE_INITIALIZED) { "the phone's audio output is unavailable" }
             track.play()
-            val samples = audio.samples
             val chunk = maxOf(rate / 10, 1)
             var offset = 0
-            while (offset < samples.size && !shouldStop()) {
-                val n = minOf(chunk, samples.size - offset)
-                track.write(samples, offset, n, AudioTrack.WRITE_BLOCKING)
+            while (offset < pcm.size && !shouldStop()) {
+                val n = minOf(chunk, pcm.size - offset)
+                track.write(pcm, offset, n, AudioTrack.WRITE_BLOCKING)
                 offset += n
             }
         } finally {

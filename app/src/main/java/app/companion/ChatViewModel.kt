@@ -242,15 +242,38 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         busy.first { !it }
         val reply = latestReply() ?: return
         _voiceChat.value = VoiceChatState.SPEAKING
-        val model = pickedPiper()
-        if (model != null) {
-            narrateNow(reply, "voice", model)
-        } else {
-            speech.speak(reply, "voice")
-            withTimeoutOrNull(60_000) { speaking.first { it != "voice" } }
-        }
+        speakAloud(reply)
         delay(400)
         if (_voiceChat.value != VoiceChatState.OFF) _voiceChat.value = VoiceChatState.LISTENING
+    }
+
+    /**
+     * With voice on, a reply that finishes on its own (regenerate, extend, edit, or a
+     * reply the voice loop didn't ask for) is read aloud with the chosen voice.
+     * While the voice loop is thinking it speaks the reply itself, so nothing is spoken twice.
+     */
+    private suspend fun autoSpeak(text: String) {
+        val state = _voiceChat.value
+        if (state == VoiceChatState.OFF || state == VoiceChatState.THINKING) return
+        if (cleanForSpeech(text).isEmpty()) return
+        _voiceChat.value = VoiceChatState.SPEAKING
+        try {
+            speakAloud(text)
+        } finally {
+            delay(400)
+            if (_voiceChat.value == VoiceChatState.SPEAKING) _voiceChat.value = VoiceChatState.LISTENING
+        }
+    }
+
+    /** Speaks text with the chosen voice and returns when it has finished. Generates on the IO thread. */
+    private suspend fun speakAloud(text: String) = withContext(Dispatchers.IO) {
+        val model = pickedPiper()
+        if (model != null) {
+            narrateNow(text, "voice", model)
+        } else {
+            speech.speak(text, "voice")
+            withTimeoutOrNull(60_000) { speaking.first { it != "voice" } }
+        }
     }
 
     private suspend fun latestReply(): String? {
@@ -492,6 +515,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         val started = System.currentTimeMillis()
         var firstSeen = false
         _modelStatus.value = "Thinking..."
+        var lastText = prefix
         try {
             model.reply(turns, _settings.value).collect { partial ->
                 if (!firstSeen) {
@@ -499,8 +523,10 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                     val seconds = (System.currentTimeMillis() - started) / 1000.0
                     _modelStatus.value = "First words after %.1fs".format(seconds)
                 }
-                dao.updateText(replyId, prefix + partial)
+                lastText = prefix + partial
+                dao.updateText(replyId, lastText)
             }
+            autoSpeak(lastText)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             dao.updateText(replyId, prefix + "Sorry, I couldn't reply: ${e.message}")
