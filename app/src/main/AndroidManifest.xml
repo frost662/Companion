@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- No INTERNET permission: the companion runs fully on the phone. -->
+    <!-- Used only to download models from Hugging Face when you ask. No chat data is sent. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="Companion"
         android:supportsRtl="true"

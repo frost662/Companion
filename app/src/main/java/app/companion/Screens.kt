@@ -1,5 +1,7 @@
 package app.companion
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -22,55 +24,85 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val SCREEN_CHAT = "chat"
 private const val SCREEN_SETTINGS = "settings"
+private const val SCREEN_MODELS = "models"
 
 @Composable
 fun CompanionApp(chat: ChatViewModel) {
     var screen by rememberSaveable { mutableStateOf(SCREEN_CHAT) }
-    val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) chat.pickModel(uri)
+    val context = LocalContext.current
+    val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) chat.importModel(uri)
     }
-    if (screen == SCREEN_SETTINGS) {
-        SettingsScreen(chat, onBack = { screen = SCREEN_CHAT })
-    } else {
-        ChatScreen(
+    val chooseFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+            chat.setDownloadFolder(uri.toString())
+        }
+    }
+
+    when (screen) {
+        SCREEN_SETTINGS -> SettingsScreen(
+            chat,
+            onBack = { screen = SCREEN_CHAT },
+            onChooseFolder = { chooseFolder.launch(null) },
+        )
+        SCREEN_MODELS -> ModelsScreen(
+            chat,
+            onBack = { screen = SCREEN_CHAT },
+            onImport = { importFile.launch(arrayOf("*/*")) },
+        )
+        else -> ChatScreen(
             chat = chat,
+            onOpenModels = { screen = SCREEN_MODELS },
             onOpenSettings = { screen = SCREEN_SETTINGS },
-            onPickModel = { pickModel.launch(arrayOf("*/*")) },
         )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(chat: ChatViewModel, onOpenSettings: () -> Unit, onPickModel: () -> Unit) {
+fun ChatScreen(chat: ChatViewModel, onOpenModels: () -> Unit, onOpenSettings: () -> Unit) {
     val messages by chat.messages.collectAsStateWithLifecycle()
     val profile by chat.profile.collectAsStateWithLifecycle()
     val busy by chat.busy.collectAsStateWithLifecycle()
@@ -87,8 +119,8 @@ fun ChatScreen(chat: ChatViewModel, onOpenSettings: () -> Unit, onPickModel: () 
             TopAppBar(
                 title = { Text(profile.name) },
                 actions = {
-                    IconButton(onClick = onPickModel, enabled = !busy) {
-                        Icon(Icons.Filled.Memory, contentDescription = "Load model")
+                    IconButton(onClick = onOpenModels) {
+                        Icon(Icons.Filled.Memory, contentDescription = "Models")
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "Settings")
@@ -170,10 +202,11 @@ fun MessageBubble(message: ChatMessage) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(chat: ChatViewModel, onBack: () -> Unit) {
+fun SettingsScreen(chat: ChatViewModel, onBack: () -> Unit, onChooseFolder: () -> Unit) {
     val savedProfile by chat.profile.collectAsStateWithLifecycle()
     val s by chat.settings.collectAsStateWithLifecycle()
     val modelStatus by chat.modelStatus.collectAsStateWithLifecycle()
+    val folder by chat.downloadFolder.collectAsStateWithLifecycle()
     var name by rememberSaveable { mutableStateOf(savedProfile.name) }
     var personality by rememberSaveable { mutableStateOf(savedProfile.personality) }
 
@@ -225,6 +258,23 @@ fun SettingsScreen(chat: ChatViewModel, onBack: () -> Unit) {
             ) {
                 Text("Save profile")
             }
+
+            SectionTitle("Downloads")
+            Text(
+                "Model folder: " + (folder?.let { Uri.parse(it).lastPathSegment ?: it } ?: "app storage"),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onChooseFolder) { Text("Choose folder") }
+                if (folder != null) {
+                    OutlinedButton(onClick = { chat.setDownloadFolder(null) }) { Text("Use app storage") }
+                }
+            }
+            Text(
+                "Downloaded and added models are saved here. Pick a folder you can find in your file manager, " +
+                    "such as Download.",
+                style = MaterialTheme.typography.bodySmall,
+            )
 
             SectionTitle("Model")
             Text(modelStatus, style = MaterialTheme.typography.labelMedium)
@@ -310,6 +360,240 @@ fun SettingsScreen(chat: ChatViewModel, onBack: () -> Unit) {
                 Text("Reset to defaults")
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ModelsScreen(chat: ChatViewModel, onBack: () -> Unit, onImport: () -> Unit) {
+    val installed by chat.installed.collectAsStateWithLifecycle()
+    val activeName by chat.activeName.collectAsStateWithLifecycle()
+    val downloads by chat.downloads.collectAsStateWithLifecycle()
+    val busy by chat.busy.collectAsStateWithLifecycle()
+    val status by chat.modelStatus.collectAsStateWithLifecycle()
+    var tab by rememberSaveable { mutableStateOf(0) }
+    val tabs = listOf("Installed", "Catalog", "Hugging Face")
+
+    LaunchedEffect(Unit) { chat.refreshInstalled() }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Models") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onImport, enabled = !busy) {
+                        Icon(Icons.Filled.Add, contentDescription = "Add a model file")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            TabRow(selectedTabIndex = tab) {
+                tabs.forEachIndexed { i, title ->
+                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
+                }
+            }
+            Text(
+                status,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            when (tab) {
+                0 -> InstalledTab(installed, activeName, busy, chat)
+                1 -> CatalogTab(installed, downloads, chat)
+                else -> HuggingFaceTab(installed, downloads, chat)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstalledTab(models: List<LocalModel>, activeName: String?, busy: Boolean, chat: ChatViewModel) {
+    if (models.isEmpty()) {
+        EmptyHint("No models yet. Download one from Catalog or Hugging Face, or add a .gguf file with +.")
+        return
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(models, key = { it.uri.toString() }) { item ->
+            ModelCard(title = item.name, subtitle = formatSize(item.sizeBytes), description = "") {
+                if (item.name == activeName) {
+                    Text("Active", style = MaterialTheme.typography.labelLarge)
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { chat.activate(item) }, enabled = !busy) { Text("Load") }
+                        OutlinedButton(onClick = { chat.deleteModel(item) }) { Text("Delete") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogTab(installed: List<LocalModel>, downloads: Map<String, Float>, chat: ChatViewModel) {
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(CATALOG, key = { it.fileName }) { entry ->
+            ModelCard(title = entry.title, subtitle = entry.approxSize, description = entry.description) {
+                DownloadAction(entry.fileName, entry.url, installed, downloads, chat)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HuggingFaceTab(installed: List<LocalModel>, downloads: Map<String, Float>, chat: ChatViewModel) {
+    val scope = rememberCoroutineScope()
+    var query by rememberSaveable { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<RemoteRepo>>(emptyList()) }
+    var files by remember { mutableStateOf<List<RemoteFile>>(emptyList()) }
+    var openRepo by rememberSaveable { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (openRepo == null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Search, e.g. llama 3.2 gguf") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            loading = true
+                            message = ""
+                            try {
+                                results = withContext(Dispatchers.IO) { HuggingFace.search(query.trim()) }
+                                if (results.isEmpty()) message = "No models found."
+                            } catch (e: Exception) {
+                                message = "Search failed: ${e.message}"
+                            }
+                            loading = false
+                        }
+                    },
+                    enabled = query.isNotBlank() && !loading,
+                    modifier = Modifier.padding(start = 8.dp),
+                ) {
+                    Text("Search")
+                }
+            }
+            if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall)
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(results, key = { it.id }) { repo ->
+                    ModelCard(title = repo.id, subtitle = "${repo.downloads} downloads", description = "") {
+                        OutlinedButton(
+                            onClick = {
+                                openRepo = repo.id
+                                scope.launch {
+                                    loading = true
+                                    message = ""
+                                    try {
+                                        files = withContext(Dispatchers.IO) { HuggingFace.ggufFiles(repo.id) }
+                                        if (files.isEmpty()) message = "This repo has no .gguf files."
+                                    } catch (e: Exception) {
+                                        message = "Couldn't open ${repo.id}: ${e.message}"
+                                    }
+                                    loading = false
+                                }
+                            },
+                        ) {
+                            Text("Show files")
+                        }
+                    }
+                }
+            }
+        } else {
+            OutlinedButton(onClick = { openRepo = null }) { Text("Back to results") }
+            Text(openRepo ?: "", style = MaterialTheme.typography.titleMedium)
+            if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall)
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(files, key = { it.path }) { file ->
+                    val fileName = file.path.substringAfterLast('/')
+                    ModelCard(title = file.path, subtitle = formatSize(file.sizeBytes), description = "") {
+                        DownloadAction(
+                            fileName,
+                            HuggingFace.fileUrl(file.repoId, file.path),
+                            installed,
+                            downloads,
+                            chat,
+                        )
+                    }
+                }
+            }
+        }
+        if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun DownloadAction(
+    fileName: String,
+    url: String,
+    installed: List<LocalModel>,
+    downloads: Map<String, Float>,
+    chat: ChatViewModel,
+) {
+    val progress = downloads[fileName]
+    when {
+        progress != null && progress >= 0f -> {
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            Text("Downloading ${(progress * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+        }
+        progress != null -> {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text("Downloading...", style = MaterialTheme.typography.labelMedium)
+        }
+        installed.any { it.name == fileName } -> {
+            Text("Downloaded", style = MaterialTheme.typography.labelLarge)
+        }
+        else -> {
+            Button(onClick = { chat.download(url, fileName) }) { Text("Download") }
+        }
+    }
+}
+
+@Composable
+private fun ModelCard(
+    title: String,
+    subtitle: String,
+    description: String,
+    actions: @Composable () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(subtitle, style = MaterialTheme.typography.labelMedium)
+            if (description.isNotEmpty()) {
+                Text(description, style = MaterialTheme.typography.bodySmall)
+            }
+            actions()
+        }
+    }
+}
+
+@Composable
+private fun EmptyHint(text: String) {
+    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Text(text, style = MaterialTheme.typography.bodyLarge)
     }
 }
 

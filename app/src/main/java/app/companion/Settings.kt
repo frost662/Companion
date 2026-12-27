@@ -13,7 +13,7 @@ data class InferenceSettings(
     val threads: Int = 4,
 )
 
-/** Saves settings and the last model's name on this phone only. */
+/** Saves settings, the download folder and the active model on this phone only. */
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("companion_settings", Context.MODE_PRIVATE)
     private val defaults = InferenceSettings()
@@ -40,10 +40,20 @@ class SettingsStore(context: Context) {
             .apply()
     }
 
-    fun modelName(): String? = prefs.getString(KEY_MODEL, null)
+    /** Folder picked with the system folder picker, or null for app storage. */
+    fun downloadFolder(): String? = prefs.getString(KEY_FOLDER, null)
 
-    fun setModelName(name: String) {
-        prefs.edit().putString(KEY_MODEL, name).apply()
+    fun setDownloadFolder(uri: String?) {
+        prefs.edit().putString(KEY_FOLDER, uri).apply()
+    }
+
+    /** Where the active model was copied from, so it is not copied again on reload. */
+    fun activeSource(): String? = prefs.getString(KEY_ACTIVE_SOURCE, null)
+
+    fun activeName(): String? = prefs.getString(KEY_ACTIVE_NAME, null)
+
+    fun setActive(source: String, name: String) {
+        prefs.edit().putString(KEY_ACTIVE_SOURCE, source).putString(KEY_ACTIVE_NAME, name).apply()
     }
 
     private companion object {
@@ -54,6 +64,8 @@ class SettingsStore(context: Context) {
         const val KEY_MAX_REPLY = "max_reply_tokens"
         const val KEY_CONTEXT = "context_tokens"
         const val KEY_THREADS = "threads"
-        const val KEY_MODEL = "model_name"
+        const val KEY_FOLDER = "download_folder"
+        const val KEY_ACTIVE_SOURCE = "active_source"
+        const val KEY_ACTIVE_NAME = "active_name"
     }
 }

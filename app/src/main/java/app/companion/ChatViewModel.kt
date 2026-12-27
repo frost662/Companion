@@ -2,9 +2,14 @@ package app.companion
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,7 +23,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = ChatDatabase.create(app).chatDao()
     private val profileStore = ProfileStore(app)
     private val settingsStore = SettingsStore(app)
-    private val modelFile = File(app.filesDir, "model.gguf")
+    private val modelsDir = File(app.filesDir, "models").apply { mkdirs() }
+    private val activeFile = File(app.filesDir, "active.gguf")
     private var model: LanguageModel = PlaceholderModel()
 
     // Threads and context size are fixed when a model loads, so remember what it was loaded with.
@@ -37,14 +43,28 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy
 
-    private val _modelStatus = MutableStateFlow("No model loaded. Tap the model icon to pick a .gguf file.")
+    private val _modelStatus = MutableStateFlow("No model loaded. Open Models to load one.")
     val modelStatus: StateFlow<String> = _modelStatus
 
+    private val _installed = MutableStateFlow<List<LocalModel>>(emptyList())
+    val installed: StateFlow<List<LocalModel>> = _installed
+
+    private val _activeName = MutableStateFlow(settingsStore.activeName())
+    val activeName: StateFlow<String?> = _activeName
+
+    /** Download progress by file name. -1 means the size is unknown. */
+    private val _downloads = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val downloads: StateFlow<Map<String, Float>> = _downloads
+
+    private val _downloadFolder = MutableStateFlow(settingsStore.downloadFolder())
+    val downloadFolder: StateFlow<String?> = _downloadFolder
+
     init {
+        refreshInstalled()
         // Load the model used last time from the copy kept in app storage.
-        val saved = settingsStore.modelName()
-        if (saved != null && modelFile.exists()) {
-            runBusy { loadModelFile(saved) }
+        val name = settingsStore.activeName()
+        if (name != null && activeFile.exists()) {
+            runBusy { loadActive(name) }
         }
     }
 
@@ -84,25 +104,112 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Copies the GGUF file the user picked into app storage, then loads it. */
-    fun pickModel(uri: Uri) = runBusy {
-        val name = uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf"
-        // Release the old model first: its file may be memory-mapped and must not change underneath it.
-        unloadModel()
+    /** Copies a .gguf file the user picked into the download folder (or app storage). */
+    fun importModel(uri: Uri) = runBusy {
+        val name = displayName(uri)
+        _modelStatus.value = "Importing $name..."
         withContext(Dispatchers.IO) {
-            copyModel(uri) { copied -> _modelStatus.value = "Copying $name: $copied" }
+            copyStream(uri, openNewModel(name)) { done ->
+                _modelStatus.value = "Importing $name: ${done shr 20} MB"
+            }
         }
-        settingsStore.setModelName(name)
-        loadModelFile(name)
+        refreshInstalled()
+        _modelStatus.value = "Imported $name. Open Models to load it."
     }
 
-    /** Loads the model again if threads or context size changed since it was loaded. */
+    /** Makes an installed model the active one. Its file is copied once into app storage. */
+    fun activate(item: LocalModel) = runBusy {
+        unloadModel()
+        if (settingsStore.activeSource() != item.uri.toString() || !activeFile.exists()) {
+            withContext(Dispatchers.IO) {
+                copyStream(item.uri, activeFile.outputStream()) { done ->
+                    _modelStatus.value = "Preparing ${item.name}: ${done shr 20} MB"
+                }
+            }
+        }
+        settingsStore.setActive(item.uri.toString(), item.name)
+        _activeName.value = item.name
+        loadActive(item.name)
+    }
+
+    fun deleteModel(item: LocalModel) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val deleted = if (item.uri.scheme == "file") {
+                File(item.uri.path ?: "").delete()
+            } else {
+                DocumentFile.fromSingleUri(app, item.uri)?.delete() == true
+            }
+            _modelStatus.value = if (deleted) "Deleted ${item.name}" else "Couldn't delete ${item.name}"
+            refreshInstalled()
+        }
+    }
+
+    /** Downloads a file from Hugging Face into the download folder (or app storage). */
+    fun download(url: String, fileName: String) {
+        if (_downloads.value.containsKey(fileName)) return
+        setProgress(fileName, 0f)
+        _modelStatus.value = "Downloading $fileName..."
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 60_000
+                    instanceFollowRedirects = true
+                }
+                try {
+                    if (conn.responseCode !in 200..299) error("server answered ${conn.responseCode}")
+                    val total = conn.contentLengthLong
+                    var done = 0L
+                    var lastShown = 0L
+                    conn.inputStream.use { src ->
+                        openNewModel(fileName).use { dst ->
+                            val buffer = ByteArray(1 shl 16)
+                            while (true) {
+                                val n = src.read(buffer)
+                                if (n < 0) break
+                                dst.write(buffer, 0, n)
+                                done += n
+                                if (done - lastShown >= (4L shl 20)) {
+                                    lastShown = done
+                                    setProgress(fileName, if (total > 0) done.toFloat() / total else -1f)
+                                }
+                            }
+                        }
+                    }
+                    _modelStatus.value = "Downloaded $fileName"
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                _modelStatus.value = "Download failed for $fileName: ${e.message}"
+            } finally {
+                _downloads.value = _downloads.value - fileName
+                refreshInstalled()
+            }
+        }
+    }
+
+    fun setDownloadFolder(uri: String?) {
+        settingsStore.setDownloadFolder(uri)
+        _downloadFolder.value = uri
+        refreshInstalled()
+    }
+
+    /** Lists the .gguf files in the download folder (or app storage). */
+    fun refreshInstalled() {
+        viewModelScope.launch {
+            _installed.value = withContext(Dispatchers.IO) { listInstalled() }
+        }
+    }
+
+    /** Reloads the active model when threads or context size changed. */
     fun applyModelSettings() {
         val s = _settings.value
         if (s.threads == loadedThreads && s.contextTokens == loadedContext) return
-        val name = settingsStore.modelName() ?: return
-        if (!modelFile.exists()) return
-        runBusy { loadModelFile(name) }
+        val name = settingsStore.activeName() ?: return
+        if (!activeFile.exists()) return
+        runBusy { loadActive(name) }
     }
 
     fun changeSettings(newSettings: InferenceSettings) {
@@ -131,12 +238,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun loadModelFile(name: String) {
+    private suspend fun loadActive(name: String) {
         unloadModel()
         _modelStatus.value = "Loading $name..."
         val s = _settings.value
         val handle = withContext(Dispatchers.IO) {
-            NativeLlm.nativeLoad(modelFile.absolutePath, s.threads, s.contextTokens)
+            NativeLlm.nativeLoad(activeFile.absolutePath, s.threads, s.contextTokens)
         }
         if (handle == 0L) error(NativeLlm.nativeLastError())
         model = LlamaModel(handle, name)
@@ -150,26 +257,68 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         model = PlaceholderModel()
     }
 
-    private fun copyModel(uri: Uri, onProgress: (String) -> Unit) {
-        val input = getApplication<Application>().contentResolver.openInputStream(uri)
+    private fun setProgress(fileName: String, progress: Float) {
+        _downloads.value = _downloads.value + (fileName to progress)
+    }
+
+    private fun listInstalled(): List<LocalModel> {
+        val app = getApplication<Application>()
+        val folder = settingsStore.downloadFolder()
+        if (folder != null) {
+            val dir = DocumentFile.fromTreeUri(app, Uri.parse(folder)) ?: return emptyList()
+            return dir.listFiles()
+                .filter { it.isFile && (it.name ?: "").endsWith(".gguf", ignoreCase = true) }
+                .map { LocalModel(it.name ?: "model.gguf", it.length(), it.uri) }
+                .sortedBy { it.name }
+        }
+        return (modelsDir.listFiles() ?: emptyArray())
+            .filter { it.name.endsWith(".gguf", ignoreCase = true) }
+            .map { LocalModel(it.name, it.length(), Uri.fromFile(it)) }
+            .sortedBy { it.name }
+    }
+
+    /** Opens a new file for writing in the download folder, or in app storage if none is set. */
+    private fun openNewModel(name: String): OutputStream {
+        val app = getApplication<Application>()
+        val folder = settingsStore.downloadFolder()
+        if (folder != null) {
+            val dir = DocumentFile.fromTreeUri(app, Uri.parse(folder))
+                ?: error("the download folder is not available")
+            dir.findFile(name)?.delete()
+            val file = dir.createFile("application/octet-stream", name)
+                ?: error("can't create $name in the download folder")
+            return app.contentResolver.openOutputStream(file.uri) ?: error("can't write $name")
+        }
+        return File(modelsDir, name).outputStream()
+    }
+
+    private fun copyStream(src: Uri, out: OutputStream, onProgress: (Long) -> Unit) {
+        val input = getApplication<Application>().contentResolver.openInputStream(src)
             ?: error("can't open the file")
-        input.use { src ->
-            modelFile.outputStream().use { dst ->
+        input.use { ins ->
+            out.use { dst ->
                 val buffer = ByteArray(1 shl 20)
                 var total = 0L
                 var lastReport = 0L
                 while (true) {
-                    val read = src.read(buffer)
+                    val read = ins.read(buffer)
                     if (read < 0) break
                     dst.write(buffer, 0, read)
                     total += read
                     if (total - lastReport >= (64L shl 20)) {
                         lastReport = total
-                        onProgress("${total shr 20} MB")
+                        onProgress(total)
                     }
                 }
             }
         }
+    }
+
+    private fun displayName(uri: Uri): String {
+        val fromProvider = getApplication<Application>().contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        return fromProvider ?: uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf"
     }
 
     override fun onCleared() {
