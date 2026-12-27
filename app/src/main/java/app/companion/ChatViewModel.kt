@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -23,6 +24,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = ChatDatabase.create(app).chatDao()
     private val profileStore = ProfileStore(app)
     private val settingsStore = SettingsStore(app)
+    private val characterStore = CharacterStore(app)
     private val modelsDir = File(app.filesDir, "models").apply { mkdirs() }
 
     // Only models picked from a system-picked folder need a copy, because llama.cpp needs a real file path.
@@ -35,7 +37,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var loadedThreads = 0
     private var loadedContext = 0
 
-    val messages: StateFlow<List<ChatMessage>> = dao.observeAll()
+    /** The chat currently shown: 0 for the default companion, otherwise a character's id. */
+    private val _chatId = MutableStateFlow(settingsStore.activeCharacterId())
+    val activeCharacterId: StateFlow<Long> = _chatId
+
+    val messages: StateFlow<List<ChatMessage>> = _chatId
+        .flatMapLatest { dao.observe(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _profile = MutableStateFlow(profileStore.load())
@@ -67,6 +74,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val _downloadFolder = MutableStateFlow(settingsStore.downloadFolder())
     val downloadFolder: StateFlow<String?> = _downloadFolder
 
+    private val _characters = MutableStateFlow<List<Character>>(emptyList())
+    val characters: StateFlow<List<Character>> = _characters
+
+    private val _activeCharacter = MutableStateFlow<Character?>(null)
+    val activeCharacter: StateFlow<Character?> = _activeCharacter
+
+    private val _characterNotice = MutableStateFlow("")
+    val characterNotice: StateFlow<String> = _characterNotice
+
     init {
         // Older versions kept a full second copy of the model in app storage. Remove it.
         File(app.filesDir, "active.gguf").delete()
@@ -82,6 +98,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             deleteCache()
         }
         refreshInstalled()
+        refreshCharacters()
     }
 
     fun send(text: String) {
@@ -92,10 +109,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             _busy.value = true
             var replyId = 0L
             try {
-                val history = dao.latest(HISTORY_LIMIT).reversed()
-                val turns = PromptBuilder.build(_profile.value, history, message)
-                dao.insert(ChatMessage(role = ROLE_USER, text = message))
-                replyId = dao.insert(ChatMessage(role = ROLE_COMPANION, text = ""))
+                val chatId = _chatId.value
+                val system = PromptBuilder.systemPrompt(_profile.value, _activeCharacter.value)
+                val history = dao.latest(chatId, HISTORY_LIMIT).reversed()
+                val turns = PromptBuilder.build(system, history, message)
+                dao.insert(ChatMessage(role = ROLE_USER, text = message, characterId = chatId))
+                replyId = dao.insert(ChatMessage(role = ROLE_COMPANION, text = "", characterId = chatId))
                 val started = System.currentTimeMillis()
                 var firstSeen = false
                 _modelStatus.value = "Thinking..."
@@ -116,6 +135,86 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val stats = it.lastStats
                     _modelStatus.value = if (stats.isEmpty()) "Model: ${it.name}" else "${it.name}: $stats"
                 }
+            }
+        }
+    }
+
+    /** Switches the chat to a character, or to the default companion with 0. */
+    fun selectCharacter(id: Long) {
+        settingsStore.setActiveCharacter(id)
+        _chatId.value = id
+        val character = if (id == 0L) null else _characters.value.find { it.id == id }
+        _activeCharacter.value = character
+        if (character != null && character.firstMessage.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                // A new chat starts with the character's first message.
+                if (dao.count(id) == 0) {
+                    dao.insert(
+                        ChatMessage(
+                            role = ROLE_COMPANION,
+                            text = PromptBuilder.fillMacros(
+                                character.firstMessage.trim(),
+                                character.name,
+                                PromptBuilder.USER_NAME,
+                            ),
+                            characterId = id,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun newCharacterId(): Long = characterStore.newId()
+
+    fun avatarFile(id: Long): File? = characterStore.avatar(id)
+
+    fun saveCharacter(character: Character, avatarPng: ByteArray?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            characterStore.save(character, avatarPng)
+            if (_chatId.value == character.id) _activeCharacter.value = character
+            _characterNotice.value = "Saved ${character.name}"
+            refreshCharacters()
+        }
+    }
+
+    /** Deletes a character and its chat. */
+    fun deleteCharacter(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val name = _characters.value.find { it.id == id }?.name ?: "character"
+            characterStore.delete(id)
+            dao.deleteChat(id)
+            if (_chatId.value == id) selectCharacter(0L)
+            _characterNotice.value = "Deleted $name and its chat"
+            refreshCharacters()
+        }
+    }
+
+    /** Imports a SillyTavern/TavernAI card: a JSON file or a PNG with the card inside. */
+    fun importCard(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bytes = getApplication<Application>().contentResolver.openInputStream(uri)
+                    ?.use { it.readBytes() } ?: error("can't open the file")
+                val (character, avatar) = CardImport.read(bytes, characterStore.newId())
+                characterStore.save(character, avatar)
+                _characterNotice.value = "Imported ${character.name}"
+            } catch (e: Exception) {
+                _characterNotice.value = "Couldn't import: ${e.message}"
+            }
+            refreshCharacters()
+        }
+    }
+
+    /** Reloads the character list from app storage. */
+    fun refreshCharacters() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = characterStore.list()
+            _characters.value = list
+            val id = _chatId.value
+            if (id != 0L) {
+                val found = list.find { it.id == id }
+                if (found == null) selectCharacter(0L) else _activeCharacter.value = found
             }
         }
     }

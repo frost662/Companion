@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -63,13 +64,20 @@ import kotlinx.coroutines.withContext
 private const val SCREEN_CHAT = "chat"
 private const val SCREEN_SETTINGS = "settings"
 private const val SCREEN_MODELS = "models"
+private const val SCREEN_CHARACTERS = "characters"
+private const val SCREEN_EDITOR = "editor"
+private const val NEW_CHARACTER = -1L
 
 @Composable
 fun CompanionApp(chat: ChatViewModel) {
     var screen by rememberSaveable { mutableStateOf(SCREEN_CHAT) }
+    var editingId by rememberSaveable { mutableStateOf(NEW_CHARACTER) }
     val context = LocalContext.current
     val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) chat.importModel(uri)
+    }
+    val importCard = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) chat.importCard(uri)
     }
     val chooseFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -92,9 +100,29 @@ fun CompanionApp(chat: ChatViewModel) {
             onBack = { screen = SCREEN_CHAT },
             onImport = { importFile.launch(arrayOf("*/*")) },
         )
+        SCREEN_CHARACTERS -> CharactersScreen(
+            chat = chat,
+            onBack = { screen = SCREEN_CHAT },
+            onEdit = { id ->
+                editingId = id
+                screen = SCREEN_EDITOR
+            },
+            onNew = {
+                editingId = NEW_CHARACTER
+                screen = SCREEN_EDITOR
+            },
+            onImport = { importCard.launch(arrayOf("*/*")) },
+            onChat = { screen = SCREEN_CHAT },
+        )
+        SCREEN_EDITOR -> CharacterEditor(
+            chat = chat,
+            editingId = editingId,
+            onBack = { screen = SCREEN_CHARACTERS },
+        )
         else -> ChatScreen(
             chat = chat,
             onOpenModels = { screen = SCREEN_MODELS },
+            onOpenCharacters = { screen = SCREEN_CHARACTERS },
             onOpenSettings = { screen = SCREEN_SETTINGS },
         )
     }
@@ -102,8 +130,14 @@ fun CompanionApp(chat: ChatViewModel) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(chat: ChatViewModel, onOpenModels: () -> Unit, onOpenSettings: () -> Unit) {
+fun ChatScreen(
+    chat: ChatViewModel,
+    onOpenModels: () -> Unit,
+    onOpenCharacters: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
     val messages by chat.messages.collectAsStateWithLifecycle()
+    val activeCharacter by chat.activeCharacter.collectAsStateWithLifecycle()
     val profile by chat.profile.collectAsStateWithLifecycle()
     val busy by chat.busy.collectAsStateWithLifecycle()
     val modelStatus by chat.modelStatus.collectAsStateWithLifecycle()
@@ -117,10 +151,13 @@ fun ChatScreen(chat: ChatViewModel, onOpenModels: () -> Unit, onOpenSettings: ()
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(profile.name) },
+                title = { Text(activeCharacter?.name ?: profile.name) },
                 actions = {
                     IconButton(onClick = onOpenModels) {
                         Icon(Icons.Filled.Memory, contentDescription = "Models")
+                    }
+                    IconButton(onClick = onOpenCharacters) {
+                        Icon(Icons.Filled.Face, contentDescription = "Characters")
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "Settings")

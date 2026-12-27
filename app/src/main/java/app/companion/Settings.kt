@@ -56,6 +56,13 @@ class SettingsStore(context: Context) {
         prefs.edit().putString(KEY_ACTIVE_SOURCE, source).putString(KEY_ACTIVE_NAME, name).apply()
     }
 
+    /** The chosen character's id, or 0 for the default companion. */
+    fun activeCharacterId(): Long = prefs.getLong(KEY_CHARACTER, 0L)
+
+    fun setActiveCharacter(id: Long) {
+        prefs.edit().putLong(KEY_CHARACTER, id).apply()
+    }
+
     fun clearActive() {
         prefs.edit().remove(KEY_ACTIVE_SOURCE).remove(KEY_ACTIVE_NAME).apply()
     }
@@ -71,5 +78,6 @@ class SettingsStore(context: Context) {
         const val KEY_FOLDER = "download_folder"
         const val KEY_ACTIVE_SOURCE = "active_source"
         const val KEY_ACTIVE_NAME = "active_name"
+        const val KEY_CHARACTER = "active_character"
     }
 }
