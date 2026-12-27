@@ -131,7 +131,9 @@ Java_app_companion_NativeLlm_nativeLoad(JNIEnv *env, jobject, jstring jpath, jin
 // Formats the chat with the model's own template, runs the prompt, and prepares sampling.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_app_companion_NativeLlm_nativeStart(JNIEnv *env, jobject, jlong handle, jobjectArray roles,
-                                         jobjectArray contents, jint maxTokens) {
+                                         jobjectArray contents, jint maxTokens,
+                                         jfloat temperature, jint topK, jfloat topP,
+                                         jfloat repeatPenalty) {
     Engine *e = reinterpret_cast<Engine *>(handle);
     if (!e) return JNI_FALSE;
 
@@ -189,9 +191,24 @@ Java_app_companion_NativeLlm_nativeStart(JNIEnv *env, jobject, jlong handle, job
 
     if (e->sampler) llama_sampler_free(e->sampler);
     e->sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(e->sampler, llama_sampler_init_temp(0.7f));
-    std::random_device rd;
-    llama_sampler_chain_add(e->sampler, llama_sampler_init_dist(rd()));
+    // Order matters: penalties first, then the filters, then temperature, then the final pick.
+    if (repeatPenalty > 1.0f) {
+        llama_sampler_chain_add(e->sampler, llama_sampler_init_penalties(
+            llama_vocab_n_tokens(e->vocab), 64, repeatPenalty, 0.0f, 0.0f));
+    }
+    if (topK > 0) {
+        llama_sampler_chain_add(e->sampler, llama_sampler_init_top_k(topK));
+    }
+    if (topP < 1.0f) {
+        llama_sampler_chain_add(e->sampler, llama_sampler_init_top_p(topP, 1));
+    }
+    if (temperature <= 0.0f) {
+        llama_sampler_chain_add(e->sampler, llama_sampler_init_greedy());
+    } else {
+        llama_sampler_chain_add(e->sampler, llama_sampler_init_temp(temperature));
+        std::random_device rd;
+        llama_sampler_chain_add(e->sampler, llama_sampler_init_dist(rd()));
+    }
 
     // Diagnostics: how many logits are valid after the prompt.
     const float *logits = llama_get_logits_ith(e->ctx, -1);

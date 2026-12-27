@@ -7,7 +7,16 @@ object NativeLlm {
     }
 
     external fun nativeLoad(path: String, threads: Int, nCtx: Int): Long
-    external fun nativeStart(handle: Long, roles: Array<String>, contents: Array<String>, maxTokens: Int): Boolean
+    external fun nativeStart(
+        handle: Long,
+        roles: Array<String>,
+        contents: Array<String>,
+        maxTokens: Int,
+        temperature: Float,
+        topK: Int,
+        topP: Float,
+        repeatPenalty: Float,
+    ): Boolean
     external fun nativeNext(handle: Long): String?
     external fun nativeFree(handle: Long)
     external fun nativeLastError(): String

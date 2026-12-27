@@ -15,14 +15,14 @@ data class ChatTurn(val role: String, val text: String)
  */
 interface LanguageModel {
     val name: String
-    fun reply(turns: List<ChatTurn>): Flow<String>
+    fun reply(turns: List<ChatTurn>, settings: InferenceSettings): Flow<String>
 }
 
 /** Used until a real model is loaded. Streams a fixed message word by word. */
 class PlaceholderModel : LanguageModel {
     override val name = "Placeholder"
 
-    override fun reply(turns: List<ChatTurn>): Flow<String> = flow {
+    override fun reply(turns: List<ChatTurn>, settings: InferenceSettings): Flow<String> = flow {
         val text = "I'm not connected to a language model yet, so this is a placeholder reply. " +
             "Load a model file to get real answers."
         val shown = StringBuilder()
@@ -43,12 +43,23 @@ class LlamaModel(private val handle: Long, override val name: String) : Language
     var lastStats: String = ""
         private set
 
-    override fun reply(turns: List<ChatTurn>): Flow<String> = flow {
+    override fun reply(turns: List<ChatTurn>, settings: InferenceSettings): Flow<String> = flow {
         lastStats = ""
         val roles = turns.map { it.role }.toTypedArray()
         val contents = turns.map { it.text }.toTypedArray()
         val promptStart = System.nanoTime()
-        check(NativeLlm.nativeStart(handle, roles, contents, MAX_REPLY_TOKENS)) {
+        check(
+            NativeLlm.nativeStart(
+                handle,
+                roles,
+                contents,
+                settings.maxReplyTokens,
+                settings.temperature,
+                settings.topK,
+                settings.topP,
+                settings.repeatPenalty,
+            ),
+        ) {
             "the conversation is too long for this model"
         }
         val promptEnd = System.nanoTime()
@@ -79,11 +90,5 @@ class LlamaModel(private val handle: Long, override val name: String) : Language
 
     fun close() {
         NativeLlm.nativeFree(handle)
-    }
-
-    companion object {
-        const val MAX_REPLY_TOKENS = 512
-        const val CONTEXT_TOKENS = 2048
-        const val THREADS = 4
     }
 }

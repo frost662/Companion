@@ -2,9 +2,9 @@ package app.companion
 
 import android.app.Application
 import android.net.Uri
-import java.io.File
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,7 +17,13 @@ import kotlinx.coroutines.withContext
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = ChatDatabase.create(app).chatDao()
     private val profileStore = ProfileStore(app)
+    private val settingsStore = SettingsStore(app)
+    private val modelFile = File(app.filesDir, "model.gguf")
     private var model: LanguageModel = PlaceholderModel()
+
+    // Threads and context size are fixed when a model loads, so remember what it was loaded with.
+    private var loadedThreads = 0
+    private var loadedContext = 0
 
     val messages: StateFlow<List<ChatMessage>> = dao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -25,11 +31,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val _profile = MutableStateFlow(profileStore.load())
     val profile: StateFlow<CompanionProfile> = _profile
 
+    private val _settings = MutableStateFlow(settingsStore.load())
+    val settings: StateFlow<InferenceSettings> = _settings
+
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy
 
-    private val _modelStatus = MutableStateFlow("No model loaded. Tap Model to pick a .gguf file.")
+    private val _modelStatus = MutableStateFlow("No model loaded. Tap the model icon to pick a .gguf file.")
     val modelStatus: StateFlow<String> = _modelStatus
+
+    init {
+        // Load the model used last time from the copy kept in app storage.
+        val saved = settingsStore.modelName()
+        if (saved != null && modelFile.exists()) {
+            runBusy { loadModelFile(saved) }
+        }
+    }
 
     fun send(text: String) {
         val message = text.trim()
@@ -46,7 +63,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val started = System.currentTimeMillis()
                 var firstSeen = false
                 _modelStatus.value = "Thinking..."
-                model.reply(turns).collect { partial ->
+                model.reply(turns, _settings.value).collect { partial ->
                     if (!firstSeen) {
                         firstSeen = true
                         val seconds = (System.currentTimeMillis() - started) / 1000.0
@@ -67,44 +84,77 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Copies the GGUF file picked by the user into app storage, then loads it. */
-    fun loadModel(uri: Uri) {
+    /** Copies the GGUF file the user picked into app storage, then loads it. */
+    fun pickModel(uri: Uri) = runBusy {
+        val name = uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf"
+        // Release the old model first: its file may be memory-mapped and must not change underneath it.
+        unloadModel()
+        withContext(Dispatchers.IO) {
+            copyModel(uri) { copied -> _modelStatus.value = "Copying $name: $copied" }
+        }
+        settingsStore.setModelName(name)
+        loadModelFile(name)
+    }
+
+    /** Loads the model again if threads or context size changed since it was loaded. */
+    fun applyModelSettings() {
+        val s = _settings.value
+        if (s.threads == loadedThreads && s.contextTokens == loadedContext) return
+        val name = settingsStore.modelName() ?: return
+        if (!modelFile.exists()) return
+        runBusy { loadModelFile(name) }
+    }
+
+    fun changeSettings(newSettings: InferenceSettings) {
+        _settings.value = newSettings
+        settingsStore.save(newSettings)
+    }
+
+    fun saveProfile(profile: CompanionProfile) {
+        profileStore.save(profile)
+        _profile.value = profile
+    }
+
+    private fun runBusy(block: suspend () -> Unit) {
         if (_busy.value) return
         viewModelScope.launch {
             _busy.value = true
-            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf"
             try {
-                // Unload first: the old file is memory-mapped and must not be overwritten underneath it.
-                (model as? LlamaModel)?.close()
-                model = PlaceholderModel()
-
-                val file = withContext(Dispatchers.IO) {
-                    copyModel(uri) { copied -> _modelStatus.value = "Copying $name: $copied" }
-                }
-
-                _modelStatus.value = "Loading $name..."
-                val threads = minOf(LlamaModel.THREADS, Runtime.getRuntime().availableProcessors())
-                val handle = withContext(Dispatchers.IO) {
-                    NativeLlm.nativeLoad(file.absolutePath, threads, LlamaModel.CONTEXT_TOKENS)
-                }
-                if (handle == 0L) error(NativeLlm.nativeLastError())
-
-                model = LlamaModel(handle, name)
-                _modelStatus.value = "Model: $name"
+                block()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _modelStatus.value = "Couldn't load $name: ${e.message}"
+                _modelStatus.value = "Couldn't load model: ${e.message}"
             } finally {
                 _busy.value = false
             }
         }
     }
 
-    private fun copyModel(uri: Uri, onProgress: (String) -> Unit): File {
-        val app = getApplication<Application>()
-        val target = File(app.filesDir, "model.gguf")
-        val input = app.contentResolver.openInputStream(uri) ?: error("can't open the file")
+    private suspend fun loadModelFile(name: String) {
+        unloadModel()
+        _modelStatus.value = "Loading $name..."
+        val s = _settings.value
+        val handle = withContext(Dispatchers.IO) {
+            NativeLlm.nativeLoad(modelFile.absolutePath, s.threads, s.contextTokens)
+        }
+        if (handle == 0L) error(NativeLlm.nativeLastError())
+        model = LlamaModel(handle, name)
+        loadedThreads = s.threads
+        loadedContext = s.contextTokens
+        _modelStatus.value = "Model: $name"
+    }
+
+    private fun unloadModel() {
+        (model as? LlamaModel)?.close()
+        model = PlaceholderModel()
+    }
+
+    private fun copyModel(uri: Uri, onProgress: (String) -> Unit) {
+        val input = getApplication<Application>().contentResolver.openInputStream(uri)
+            ?: error("can't open the file")
         input.use { src ->
-            target.outputStream().use { dst ->
+            modelFile.outputStream().use { dst ->
                 val buffer = ByteArray(1 shl 20)
                 var total = 0L
                 var lastReport = 0L
@@ -120,12 +170,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        return target
-    }
-
-    fun saveProfile(profile: CompanionProfile) {
-        profileStore.save(profile)
-        _profile.value = profile
     }
 
     override fun onCleared() {
