@@ -24,7 +24,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val profileStore = ProfileStore(app)
     private val settingsStore = SettingsStore(app)
     private val modelsDir = File(app.filesDir, "models").apply { mkdirs() }
-    private val activeFile = File(app.filesDir, "active.gguf")
+
+    // Only models picked from a system-picked folder need a copy, because llama.cpp needs a real file path.
+    // The copy lives in the cache folder (Android may clear it), and only one copy is ever kept.
+    private val cacheModel = File(app.cacheDir, "active-model.gguf")
+    private val partialCopy = File(app.cacheDir, "active-model.part")
     private var model: LanguageModel = PlaceholderModel()
 
     // Threads and context size are fixed when a model loads, so remember what it was loaded with.
@@ -52,6 +56,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val _activeName = MutableStateFlow(settingsStore.activeName())
     val activeName: StateFlow<String?> = _activeName
 
+    /** Size of the model copy in the cache, in bytes. */
+    private val _cacheBytes = MutableStateFlow(0L)
+    val cacheBytes: StateFlow<Long> = _cacheBytes
+
     /** Download progress by file name. -1 means the size is unknown. */
     private val _downloads = MutableStateFlow<Map<String, Float>>(emptyMap())
     val downloads: StateFlow<Map<String, Float>> = _downloads
@@ -60,12 +68,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val downloadFolder: StateFlow<String?> = _downloadFolder
 
     init {
-        refreshInstalled()
-        // Load the model used last time from the copy kept in app storage.
+        // Older versions kept a full second copy of the model in app storage. Remove it.
+        File(app.filesDir, "active.gguf").delete()
+        File(app.filesDir, "model.gguf").delete()
+
         val name = settingsStore.activeName()
-        if (name != null && activeFile.exists()) {
-            runBusy { loadActive(name) }
+        val path = activePath()
+        if (name != null && path != null) {
+            runBusy { loadFile(path, name) }
+        } else {
+            settingsStore.clearActive()
+            _activeName.value = null
+            deleteCache()
         }
+        refreshInstalled()
     }
 
     fun send(text: String) {
@@ -117,32 +133,71 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _modelStatus.value = "Imported $name. Open Models to load it."
     }
 
-    /** Makes an installed model the active one. Its file is copied once into app storage. */
+    /**
+     * Makes an installed model the active one. Models in app storage load in place.
+     * Models in a picked folder are copied once into the cache, and the copy is replaced when another is chosen.
+     */
     fun activate(item: LocalModel) = runBusy {
         unloadModel()
-        if (settingsStore.activeSource() != item.uri.toString() || !activeFile.exists()) {
+        val isFile = item.uri.scheme == "file"
+        if (isFile) {
+            deleteCache()
+        } else if (settingsStore.activeSource() != item.uri.toString() || !cacheModel.exists()) {
             withContext(Dispatchers.IO) {
-                copyStream(item.uri, activeFile.outputStream()) { done ->
-                    _modelStatus.value = "Preparing ${item.name}: ${done shr 20} MB"
+                deleteCache()
+                try {
+                    copyStream(item.uri, partialCopy.outputStream()) { done ->
+                        _modelStatus.value = "Preparing ${item.name}: ${done shr 20} MB"
+                    }
+                    check(partialCopy.renameTo(cacheModel)) { "can't finish copying ${item.name}" }
+                } catch (e: Exception) {
+                    partialCopy.delete()
+                    throw e
                 }
             }
         }
+        val path = (if (isFile) item.uri.path else cacheModel.absolutePath) ?: error("bad model location")
         settingsStore.setActive(item.uri.toString(), item.name)
         _activeName.value = item.name
-        loadActive(item.name)
+        loadFile(path, item.name)
+        refreshInstalled()
     }
 
-    fun deleteModel(item: LocalModel) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val app = getApplication<Application>()
-            val deleted = if (item.uri.scheme == "file") {
-                File(item.uri.path ?: "").delete()
-            } else {
-                DocumentFile.fromSingleUri(app, item.uri)?.delete() == true
-            }
-            _modelStatus.value = if (deleted) "Deleted ${item.name}" else "Couldn't delete ${item.name}"
-            refreshInstalled()
+    /** Deletes a model file. If it was active, it is unloaded and its cache copy is removed too. */
+    fun deleteModel(item: LocalModel) = runBusy {
+        val wasActive = settingsStore.activeSource() == item.uri.toString()
+        if (wasActive) {
+            unloadModel()
+            settingsStore.clearActive()
+            _activeName.value = null
         }
+        withContext(Dispatchers.IO) {
+            deleteUri(item.uri)
+            if (wasActive) deleteCache()
+        }
+        _modelStatus.value = if (wasActive) {
+            "Deleted ${item.name} and freed its cache"
+        } else {
+            "Deleted ${item.name}"
+        }
+        refreshInstalled()
+    }
+
+    /** Removes the model copy in the cache. If that copy is in use, the model is unloaded. */
+    fun clearCache() = runBusy {
+        val copyInUse = settingsStore.activeSource()?.let { Uri.parse(it).scheme != "file" } == true
+        if (copyInUse) {
+            unloadModel()
+            settingsStore.clearActive()
+            _activeName.value = null
+        }
+        withContext(Dispatchers.IO) { deleteCache() }
+        _modelStatus.value = if (copyInUse) {
+            "Cache cleared. Open Models and load the model again."
+        } else {
+            "Cache cleared"
+        }
+        refreshInstalled()
     }
 
     /** Downloads a file from Hugging Face into the download folder (or app storage). */
@@ -196,10 +251,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         refreshInstalled()
     }
 
-    /** Lists the .gguf files in the download folder (or app storage). */
+    /** Lists the .gguf files in the download folder (or app storage) and the size of the cache. */
     fun refreshInstalled() {
         viewModelScope.launch {
-            _installed.value = withContext(Dispatchers.IO) { listInstalled() }
+            val list = withContext(Dispatchers.IO) {
+                _cacheBytes.value = cacheModel.length() + partialCopy.length()
+                listInstalled()
+            }
+            _installed.value = list
         }
     }
 
@@ -208,8 +267,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val s = _settings.value
         if (s.threads == loadedThreads && s.contextTokens == loadedContext) return
         val name = settingsStore.activeName() ?: return
-        if (!activeFile.exists()) return
-        runBusy { loadActive(name) }
+        val path = activePath() ?: return
+        runBusy { loadFile(path, name) }
     }
 
     fun changeSettings(newSettings: InferenceSettings) {
@@ -238,12 +297,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun loadActive(name: String) {
+    /** The file llama.cpp should load for the active model, or null if it is missing. */
+    private fun activePath(): String? {
+        val source = settingsStore.activeSource()?.let { Uri.parse(it) } ?: return null
+        val path = if (source.scheme == "file") source.path else cacheModel.absolutePath
+        return path?.takeIf { File(it).exists() }
+    }
+
+    private suspend fun loadFile(path: String, name: String) {
         unloadModel()
         _modelStatus.value = "Loading $name..."
         val s = _settings.value
         val handle = withContext(Dispatchers.IO) {
-            NativeLlm.nativeLoad(activeFile.absolutePath, s.threads, s.contextTokens)
+            NativeLlm.nativeLoad(path, s.threads, s.contextTokens)
         }
         if (handle == 0L) error(NativeLlm.nativeLastError())
         model = LlamaModel(handle, name)
@@ -256,6 +322,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         (model as? LlamaModel)?.close()
         model = PlaceholderModel()
     }
+
+    private fun deleteCache() {
+        cacheModel.delete()
+        partialCopy.delete()
+    }
+
+    private fun deleteUri(uri: Uri): Boolean =
+        if (uri.scheme == "file") {
+            File(uri.path ?: "").delete()
+        } else {
+            DocumentFile.fromSingleUri(getApplication(), uri)?.delete() == true
+        }
 
     private fun setProgress(fileName: String, progress: Float) {
         _downloads.value = _downloads.value + (fileName to progress)

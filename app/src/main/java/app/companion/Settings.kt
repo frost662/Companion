@@ -56,6 +56,10 @@ class SettingsStore(context: Context) {
         prefs.edit().putString(KEY_ACTIVE_SOURCE, source).putString(KEY_ACTIVE_NAME, name).apply()
     }
 
+    fun clearActive() {
+        prefs.edit().remove(KEY_ACTIVE_SOURCE).remove(KEY_ACTIVE_NAME).apply()
+    }
+
     private companion object {
         const val KEY_TEMPERATURE = "temperature"
         const val KEY_TOP_K = "top_k"

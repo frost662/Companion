@@ -207,6 +207,7 @@ fun SettingsScreen(chat: ChatViewModel, onBack: () -> Unit, onChooseFolder: () -
     val s by chat.settings.collectAsStateWithLifecycle()
     val modelStatus by chat.modelStatus.collectAsStateWithLifecycle()
     val folder by chat.downloadFolder.collectAsStateWithLifecycle()
+    val cacheBytes by chat.cacheBytes.collectAsStateWithLifecycle()
     var name by rememberSaveable { mutableStateOf(savedProfile.name) }
     var personality by rememberSaveable { mutableStateOf(savedProfile.personality) }
 
@@ -275,6 +276,21 @@ fun SettingsScreen(chat: ChatViewModel, onBack: () -> Unit, onChooseFolder: () -
                     "such as Download.",
                 style = MaterialTheme.typography.bodySmall,
             )
+
+            SectionTitle("Model cache")
+            Text(
+                "Copy of the active model kept in the cache: " +
+                    (if (cacheBytes > 0) formatSize(cacheBytes) else "empty"),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                "Models in app storage load in place, so they are not copied. Only models picked from a " +
+                    "folder are copied, and deleting a model clears its copy.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedButton(onClick = { chat.clearCache() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Clear model cache")
+            }
 
             SectionTitle("Model")
             Text(modelStatus, style = MaterialTheme.typography.labelMedium)
