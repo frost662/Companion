@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +32,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class ChatViewModel(app: Application) : AndroidViewModel(app) {
+class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     private val dao = ChatDatabase.create(app).chatDao()
     private val profileStore = ProfileStore(app)
     private val settingsStore = SettingsStore(app)

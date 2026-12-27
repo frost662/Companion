@@ -959,7 +959,6 @@ private fun EmptyHint(text: String) {
     }
 }
 
-@Composable
 /** One voice model: radio to use it (when it is ready), then download, progress or preview. */
 @Composable
 private fun VoiceModelRow(
